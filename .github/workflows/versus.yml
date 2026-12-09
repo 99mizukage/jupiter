@@ -43,7 +43,7 @@ jobs:
       - name: play
         env: {CAND: '${{ inputs.cand }}', INC: '${{ inputs.inc }}', THINK: '${{ inputs.think }}', SCALE: '${{ inputs.scale }}', WORKERS: '${{ inputs.workers }}'}
         run: |
-          # the same core on both sides needs two copies: each side loads its own modules
+          # the same core on the two sides needs two copies: either side loads its own modules
           if [ "$INC" = "$CAND" ]; then cp -r "$INC" "$RUNNER_TEMP/inc"; INC="$RUNNER_TEMP/inc"; fi
           node study/versus.cjs "$CAND" "$INC" "$CAND/outputs/arena-qnet/qnet.folded.json" "$INC/outputs/arena-qnet/qnet.folded.json" out \
             ${{ matrix.s.start }} ${{ matrix.s.groups }} ${{ matrix.s.groups }} "$WORKERS" "${THINK%,*}" "${THINK#*,}" "$SCALE"

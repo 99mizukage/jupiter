@@ -1,10 +1,10 @@
 'use strict';
 // Matches between two versions of the core (a port of the bench of 07.12.2026). Each group of 4 matches shares one seed:
-// both first leaders x both seats, so luck of the deal cancels within a group. Match to 11 points, raises and answers by
+// the two first leaders x the two seats, so luck of the deal cancels within a group. Match to 11 points, raises and answers by
 // each side's own rules. Date.now in every worker thread is VIRTUAL: base + (this thread's CPU time) x R, R = (this thread's
 // play-out speed on the 171 check positions) / 339 (one worker of the site's hidden page in Chromium). Each worker warms up
 // WARMUP_SEC first and R is measured again before every deal, so a time budget buys the work it buys on the site whatever
-// else runs on the machine. Both sides get their own think budget and parallel scale W (the hidden page's workers): the
+// else runs on the machine. Each side gets its own think budget and parallel scale W (the hidden page's workers): the
 // play-out check of a lead or plain answer counts 1 / W in the recorded site times. Matches go through one shared queue;
 // block files (versus-block-<from>-<to>.json) are written when all matches of a block are in; progress files resume an
 // interrupted run; a STOP file (last argument) stops handing out new matches. Real wall time is used only for matchSec.
@@ -76,7 +76,7 @@ function playScenario(cand, inc, base, s, beforeDeal) {
       const moves = legal.filter(a => a.cards).map(a => ({ ...a, player: 0 }));
       const trace = {};
       const move = C.chooseAction(C.model, view, moves, trace, { rolloutReviews: true });
-      // Site time: the virtual clock; the play-out check of a lead or plain answer runs on 4 workers on the site (both sides),
+      // Site time: the virtual clock; the play-out check of a lead or plain answer runs on 4 workers on the site (either side),
       // so that part counts 1 / W.
       const checkMs = (trace.leadPlayouts || trace.answerPlayouts)?.elapsedMs;
       ms[who].push(Math.round((Date.now() - t) / CLOCK_F - (Number.isFinite(checkMs) ? checkMs * (1 - 1 / PARALLEL_W[who]) : 0)));
@@ -105,7 +105,7 @@ if (!isMainThread) {
   PARALLEL_W = parallelScale;
   const cand = { ...load(candRoot), model: JSON.parse(fs.readFileSync(candModel, 'utf8')) }, inc = { ...load(incRoot), model: JSON.parse(fs.readFileSync(incModel, 'utf8')) };
   const CB = require(path.join(candRoot, 'work/arena-browser.cjs')), IB = require(path.join(incRoot, 'work/arena-browser.cjs'));
-  if (CB === IB) throw Error('both sides load the same module');
+  if (CB === IB) throw Error('the two sides load the same module');
   CB.setThinkBudget(candThinkMs); CB.setParallelScale(parallelScale[0]);
   IB.setThinkBudget(incThinkMs); IB.setParallelScale(parallelScale[1]);
   installClock();
@@ -129,7 +129,7 @@ if (!isMainThread) {
   const [start, groupsTotal, blockGroups, workers] = process.argv.slice(7, 11).map(Number);
   const candThinkMs = Number(process.argv[11]), incThinkMs = Number(process.argv[12]), parallelScale = String(process.argv[13]).split(',').map(Number);
   const stopFile = process.argv[14] ? path.resolve(process.argv[14]) : null;
-  if (!(candThinkMs >= 100) || !(incThinkMs >= 100)) throw Error('both think budgets (ms) are required');
+  if (!(candThinkMs >= 100) || !(incThinkMs >= 100)) throw Error('two think budgets (ms) are required');
   if (parallelScale.length !== 2 || !parallelScale.every(x => x >= 1)) throw Error('cand-scale,inc-scale (>= 1) are required');
   if (!(blockGroups >= 1) || !(workers >= 1)) throw Error('block-groups and workers are required');
   checkFrozen(incRoot); checkFrozen(candRoot);
