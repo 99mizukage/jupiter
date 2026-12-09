@@ -50,11 +50,11 @@ if (!isMainThread) {
     const trace = {legalCount: p.legal.length}, t = Date.now();
     try {
       const action = B.chooseAction(model, p.observation, p.legal, trace, {rolloutReviews: true});
-      const checkMs = (trace.leadPlayouts || trace.answerPlayouts)?.elapsedMs;
+      const check = trace.leadPlayouts || trace.answerPlayouts, checkMs = check?.elapsedMs;
       // site time: the play-out check of a lead or plain answer runs on the page's workers, so that part counts 1 / scale
       const siteMs = Date.now() - t - (Number.isFinite(checkMs) ? checkMs * (1 - 1 / scale) : 0);
       parentPort.postMessage({id: p.id, choice: p.legal.findIndex(a => same(a.cards, action?.cards)), method: trace.method ?? null,
-        siteMs: Math.round(siteMs), R: +R.toFixed(4)});
+        siteMs: Math.round(siteMs), worlds: check?.worlds ?? null, R: +R.toFixed(4)});
     } catch (error) {
       parentPort.postMessage({id: p.id, choice: -1, error: String(error?.message || error).slice(0, 200)});
     }
