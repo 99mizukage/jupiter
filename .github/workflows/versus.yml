@@ -13,8 +13,10 @@ on:
       think: {description: 'think budgets cand,inc (ms)', default: '3000,3000'}
       scale: {description: 'parallel scales cand,inc', default: '2.5,2.5'}
       runner: {description: 'ubuntu-24.04 or ubuntu-24.04-arm', default: 'ubuntu-24.04-arm'}
+      exploiter: {description: 'exploiter as the candidate, <exploit run id>:<line>:<generation> (empty: the cand core)', default: ''}
 permissions:
   contents: read
+  actions: read
 jobs:
   plan:
     runs-on: ubuntu-24.04
@@ -40,12 +42,27 @@ jobs:
       - uses: actions/setup-node@v4
         with: {node-version: '24.22.3'}
       - run: node check/fingerprint.cjs
-      - name: play
-        env: {CAND: '${{ inputs.cand }}', INC: '${{ inputs.inc }}', THINK: '${{ inputs.think }}', SCALE: '${{ inputs.scale }}', WORKERS: '${{ inputs.workers }}'}
+      - name: exploiter
+        if: inputs.exploiter != ''
+        env: {GH_TOKEN: '${{ github.token }}', DATA_KEY: '${{ secrets.DATA_KEY }}', EX: '${{ inputs.exploiter }}'}
         run: |
+          set -e
+          IFS=: read -r RUN LINE GEN <<< "$EX"
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "exploit-$LINE" -D "$RUNNER_TEMP/ex"
+          node tools/box.cjs open "$RUNNER_TEMP/ex/models-$LINE.sealed" "$RUNNER_TEMP/ex/models.tar"
+          tar xf "$RUNNER_TEMP/ex/models.tar" -C "$RUNNER_TEMP/ex"
+          cp -r core "$RUNNER_TEMP/side"
+          mv "$RUNNER_TEMP/side/work/arena-browser.cjs" "$RUNNER_TEMP/side/work/arena-browser-base.cjs"
+          cp study/exploiter-side.cjs "$RUNNER_TEMP/side/work/arena-browser.cjs"
+          echo "SIDE=$RUNNER_TEMP/side" >> "$GITHUB_ENV"
+          echo "SIDE_MODEL=$RUNNER_TEMP/ex/models/E$GEN.json" >> "$GITHUB_ENV"
+      - name: play
+        env: {CAND_IN: '${{ inputs.cand }}', INC: '${{ inputs.inc }}', THINK: '${{ inputs.think }}', SCALE: '${{ inputs.scale }}', WORKERS: '${{ inputs.workers }}'}
+        run: |
+          CAND="${SIDE:-$CAND_IN}"; CAND_MODEL="${SIDE_MODEL:-$CAND/outputs/arena-qnet/qnet.folded.json}"
           # the same core on the two sides needs two copies: either side loads its own modules
           if [ "$INC" = "$CAND" ]; then cp -r "$INC" "$RUNNER_TEMP/inc"; INC="$RUNNER_TEMP/inc"; fi
-          node study/versus.cjs "$CAND" "$INC" "$CAND/outputs/arena-qnet/qnet.folded.json" "$INC/outputs/arena-qnet/qnet.folded.json" out \
+          node study/versus.cjs "$CAND" "$INC" "$CAND_MODEL" "$INC/outputs/arena-qnet/qnet.folded.json" out \
             ${{ matrix.s.start }} ${{ matrix.s.groups }} ${{ matrix.s.groups }} "$WORKERS" "${THINK%,*}" "${THINK#*,}" "$SCALE"
       - name: seal
         if: always()
