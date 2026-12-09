@@ -1,0 +1,60 @@
+# Reference answers for the hard positions (study/hardset.cjs). Each shard job opens the sealed records, rebuilds the positions
+# (same list everywhere), calculates its share on 4 threads and uploads the result sealed. The merge job joins the shards.
+# Logs show counts and timings only.
+name: hardset
+on:
+  workflow_dispatch:
+    inputs:
+      worlds: {description: 'worlds per position', default: '4096'}
+      every: {description: 'take every n-th position (1 = all)', default: '1'}
+      shards: {description: 'JSON list of shard numbers', default: '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]'}
+      of: {description: 'number of shards', default: '20'}
+      runner: {description: 'ubuntu-24.04 or ubuntu-24.04-arm', default: 'ubuntu-24.04'}
+permissions:
+  contents: read
+jobs:
+  shard:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24.22.3'}
+      - run: node check/fingerprint.cjs
+      - name: positions
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}'}
+        run: |
+          node tools/open-data.cjs
+          node study/hardset.cjs extract data/matches.json out/positions.json
+          rm data/matches.json
+      - name: reference
+        run: node study/hardset.cjs reference out/positions.json out/ref.jsonl --worlds ${{ inputs.worlds }} --every ${{ inputs.every }} --shard ${{ matrix.shard }} --of ${{ inputs.of }} --threads 4
+      - name: seal
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}'}
+        run: |
+          node tools/box.cjs seal out/ref.jsonl out/ref-${{ matrix.shard }}.sealed
+          rm out/ref.jsonl out/positions.json
+      - uses: actions/upload-artifact@v4
+        with: {name: 'ref-${{ matrix.shard }}', path: 'out/ref-${{ matrix.shard }}.sealed', retention-days: 90}
+  merge:
+    needs: shard
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24.22.3'}
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'ref-*', path: out/parts, merge-multiple: true}
+      - name: merge
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}'}
+        run: |
+          for f in out/parts/*.sealed; do node tools/box.cjs open "$f" "${f%.sealed}.jsonl"; done
+          cat out/parts/*.jsonl > out/reference.jsonl
+          node -e "const r=require('fs').readFileSync('out/reference.jsonl','utf8').trim().split('\n').map(JSON.parse);console.log(JSON.stringify({rows:r.length,estimated:r.filter(x=>x.status==='estimated').length,ids:new Set(r.map(x=>x.id)).size}))"
+          node tools/box.cjs seal out/reference.jsonl out/reference.sealed
+      - uses: actions/upload-artifact@v4
+        with: {name: reference, path: out/reference.sealed, retention-days: 90}
