@@ -16,6 +16,8 @@ The repository holds the compute core and runs its experiments on GitHub Actions
 - `study/hardset-play.cjs` — a version of the core plays the hard positions with the site's time budget (virtual clock: thread CPU
   time scaled to the speed of the site's worker); workflow `hardset-play`. `study/hardset-score.cjs` scores choices against the
   reference (loss of winning chance, clear errors, 95 % intervals by a bootstrap over matches) and compares two versions.
+- `study/versus.cjs`, `study/match.cjs` — matches between two versions of the core: groups of 4 mirrored matches per seed,
+  virtual clock as above; workflow `versus` spreads the groups over jobs, results leave a job sealed.
 - `.github/workflows/` — jobs.
 
 ## Run

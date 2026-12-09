@@ -1,0 +1,188 @@
+'use strict';
+// Matches between two versions of the core (a port of the bench of 07.12.2026). Each group of 4 matches shares one seed:
+// both first leaders x both seats, so luck of the deal cancels within a group. Match to 11 points, raises and answers by
+// each side's own rules. Date.now in every worker thread is VIRTUAL: base + (this thread's CPU time) x R, R = (this thread's
+// play-out speed on the 171 check positions) / 339 (one worker of the site's hidden page in Chromium). Each worker warms up
+// WARMUP_SEC first and R is measured again before every deal, so a time budget buys the work it buys on the site whatever
+// else runs on the machine. Both sides get their own think budget and parallel scale W (the hidden page's workers): the
+// play-out check of a lead or plain answer counts 1 / W in the recorded site times. Matches go through one shared queue;
+// block files (versus-block-<from>-<to>.json) are written when all matches of a block are in; progress files resume an
+// interrupted run; a STOP file (last argument) stops handing out new matches. Real wall time is used only for matchSec.
+// Usage: node study/versus.cjs <cand-core> <inc-core> <cand-model> <inc-model> <out-dir> <start> <groups-total> <block-groups> <workers> <cand-think-ms> <inc-think-ms> <cand-scale,inc-scale> [stop-file]
+const { Worker, isMainThread, workerData, parentPort } = require('node:worker_threads');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const WARMUP_SEC = 60, CAL_WORLDS = 4;
+// Virtual clock of this thread: site milliseconds = thread CPU milliseconds x R (see the header).
+const realNow = Date.now.bind(Date);
+const CHROME_WORKER_WPS = 339;
+const rawCpu = () => { const u = process.threadCpuUsage(); return (u.user + u.system) / 1000; };
+let lastRaw = rawCpu(), lastWall = performance.now(), cpuAcc = 0;
+function cpuMs() {
+  const r = rawCpu(), w = performance.now(), dw = w - lastWall;
+  let d = r - lastRaw;
+  if (!Number.isFinite(d) || d < 0 || d > dw + 50) d = Number.isFinite(d) ? Math.max(0, Math.min(d, dw)) : 0;
+  lastRaw = r; lastWall = w; cpuAcc += d;
+  return cpuAcc;
+}
+let vBase = realNow(), cBase = cpuMs(), RATE = 1;
+function installClock() { Date.now = () => vBase + (cpuMs() - cBase) * RATE; }
+function setRate(r) { const v = Date.now(); vBase = v; cBase = cpuMs(); RATE = r; }
+function calibrate(root, model, maxWorlds) {
+  const P = require(path.join(root, 'work/arena-playout.cjs')), B = require(path.join(root, 'work/arena-browser.cjs'));
+  const policy = B.playoutPolicy(model);
+  const positions = calibrate.positions || (calibrate.positions = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'check', 'positions.json'), 'utf8')));
+  let worlds = 0; const c0 = cpuMs();
+  for (const p of positions) worlds += P.evaluateCandidates({ ...p.observation, value: { agreed: 1, lastProposer: null, pending: null } }, p.legal, policy,
+    { maxMs: Infinity, minWorlds: 1, maxWorlds }).worlds || 0;
+  const wps = worlds / ((cpuMs() - c0) / 1000);
+  return { wps: Math.round(wps * 10) / 10, R: wps / CHROME_WORKER_WPS };
+}
+function load(root) {
+  const B = require(path.join(root, 'work/arena-browser.cjs'));
+  return { chooseAction: B.chooseAction, adviseRaise: B.adviseRaise, chooseOfferResponse: B.chooseOfferResponse, proveOfferLoss: B.proveOfferLoss };
+}
+const CLOCK_F = 1; let PARALLEL_W = [1, 1]; // 0 = candidate, 1 = incumbent
+// Unchanged from the pilot except the beforeDeal hook (the clock re-calibration of change A), called before every deal.
+function playScenario(cand, inc, base, s, beforeDeal) {
+  const S = require(path.join(base, 'outputs/trio-agent/simulator.cjs'));
+  const M = require('./match.cjs');
+  const { classifyHand } = require(path.join(base, 'outputs/trio-agent/combinations.cjs'));
+  const ctl = player => player === s.seat ? cand : inc;
+  let match = M.createMatch({ seed: s.seed, firstLeader: s.firstLeader, site: 'arena', target: 11 });
+  const rng = S.random(s.seed ^ (s.firstLeader + 71331));
+  const ms = [[], []], methods = [{}, {}], deals = { won: 0, lost: 0, drawn: 0 };
+  while (match.round < 64) {
+    beforeDeal();
+    let state = S.createDeal(M.dealOptions(match));
+    while (!['finished', 'unresolved'].includes(state.phase)) {
+      const player = state.table ? 1 - state.table.player : state.leader, C = ctl(player), who = player === s.seat ? 0 : 1;
+      if (state.hands.some(h => classifyHand(h, state.trump) === 'quintet')) { state = S.advance({ ...state, events: [] }, undefined, rng); continue; }
+      const observation = S.observation(state, player), legal = S.legalActions(state, player);
+      const t = Date.now();
+      if (legal.some(a => a.type === 'raise') && C.adviseRaise(observation, state.value, ['raise'], undefined).action === 'raise') {
+        state = S.step({ ...state, events: [] }, { type: 'raise', player });
+        const reply = 1 - player, R = ctl(reply);
+        const verdict = R.chooseOfferResponse(null, state.value.pending.value, ['accept', 'refuse'], {}, [state.scores[reply], state.scores[player]]);
+        const refusal = verdict.action === 'refuse' || R.proveOfferLoss({ trump: state.trump }, { valid: true, stock: state.stock.length, hand: state.hands[reply].map(code => ({ code })),
+          table: [], taken: [state.taken[reply], state.taken[player]], opponentCount: state.hands[player].length }, {});
+        state = S.step(state, { type: refusal ? 'refuse' : 'accept', player: reply });
+        ms[who].push(Math.round((Date.now() - t) / CLOCK_F));
+        continue;
+      }
+      const view = { ...observation, player: 0, leader: Number(state.leader !== player), scores: [state.scores[player], state.scores[1 - player]],
+        playedByPlayer: [state.taken[player], state.taken[1 - player]], table: state.table ? { ...state.table, player: 1 } : null };
+      const moves = legal.filter(a => a.cards).map(a => ({ ...a, player: 0 }));
+      const trace = {};
+      const move = C.chooseAction(C.model, view, moves, trace, { rolloutReviews: true });
+      // Site time: the virtual clock; the play-out check of a lead or plain answer runs on 4 workers on the site (both sides),
+      // so that part counts 1 / W.
+      const checkMs = (trace.leadPlayouts || trace.answerPlayouts)?.elapsedMs;
+      ms[who].push(Math.round((Date.now() - t) / CLOCK_F - (Number.isFinite(checkMs) ? checkMs * (1 - 1 / PARALLEL_W[who]) : 0)));
+      methods[who][trace.method ?? 'none'] = (methods[who][trace.method ?? 'none'] || 0) + 1;
+      state = S.step({ ...state, events: [] }, { ...move, player });
+    }
+    if (state.phase === 'unresolved') return { ...s, issue: state.issue, ms, methods, deals };
+    const w = state.result.winner;
+    if (w === null) deals.drawn++; else if (w === s.seat) deals.won++; else deals.lost++;
+    match = M.completeRound(match, state);
+    if (match.phase === 'finished') return { ...s, win: Number(match.winner === s.seat), score: match.scores[s.seat], opponentScore: match.scores[1 - s.seat], ms, methods, deals };
+    match = M.nextRound(match);
+  }
+  return { ...s, issue: 'round-limit', ms, methods, deals };
+}
+const FROZEN = {"simulator.cjs":"6176ad763b70d4efa97d2d4fa8ff58b9a905072336530c82907e393d4ac79383","round-value.cjs":"655fffd5d7e35f8bf9ecf40932af0687756c7af014380d95a4ddc3af241719c5"};
+function checkFrozen(root) {
+  for (const [f, h] of Object.entries(FROZEN)) {
+    const got = require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(root, 'outputs/trio-agent', f))).digest('hex');
+    if (got !== h) throw Error(`${f} in ${root} is not the frozen simulator file`);
+  }
+}
+const round4 = x => Math.round(x * 1e4) / 1e4;
+if (!isMainThread) {
+  const { candRoot, incRoot, candModel, incModel, candThinkMs, incThinkMs, parallelScale } = workerData;
+  PARALLEL_W = parallelScale;
+  const cand = { ...load(candRoot), model: JSON.parse(fs.readFileSync(candModel, 'utf8')) }, inc = { ...load(incRoot), model: JSON.parse(fs.readFileSync(incModel, 'utf8')) };
+  const CB = require(path.join(candRoot, 'work/arena-browser.cjs')), IB = require(path.join(incRoot, 'work/arena-browser.cjs'));
+  if (CB === IB) throw Error('both sides load the same module');
+  CB.setThinkBudget(candThinkMs); CB.setParallelScale(parallelScale[0]);
+  IB.setThinkBudget(incThinkMs); IB.setParallelScale(parallelScale[1]);
+  installClock();
+  // (A) warm-up: JIT and a processor at its sustained speed before the first measured R.
+  const w0 = realNow(); let warm;
+  do warm = calibrate(incRoot, inc.model, CAL_WORLDS); while (realNow() - w0 < WARMUP_SEC * 1000);
+  setRate(warm.R);
+  parentPort.on('message', s => {
+    if (!s) process.exit(0);
+    const t0 = realNow(), cals = [];
+    const result = playScenario(cand, inc, incRoot, s, () => { const c = calibrate(incRoot, inc.model, CAL_WORLDS); setRate(c.R); cals.push(c); });
+    result.matchSec = Math.round((realNow() - t0) / 1000);
+    const Rs = cals.map(c => c.R);
+    result.calibration = { R: round4(Rs.reduce((a, b) => a + b, 0) / Rs.length), min: round4(Math.min(...Rs)), max: round4(Math.max(...Rs)),
+      wps: Math.round(cals.reduce((a, c) => a + c.wps, 0) / cals.length * 10) / 10, perDeal: Rs.map(round4), worlds: CAL_WORLDS, warmup: { sec: WARMUP_SEC, R: round4(warm.R) } };
+    parentPort.postMessage({ result });
+  });
+  parentPort.postMessage({ ready: true });
+} else if (require.main === module) {
+  const [candRoot, incRoot, candModel, incModel, outDir] = process.argv.slice(2, 7).map(p => path.resolve(p));
+  const [start, groupsTotal, blockGroups, workers] = process.argv.slice(7, 11).map(Number);
+  const candThinkMs = Number(process.argv[11]), incThinkMs = Number(process.argv[12]), parallelScale = String(process.argv[13]).split(',').map(Number);
+  const stopFile = process.argv[14] ? path.resolve(process.argv[14]) : null;
+  if (!(candThinkMs >= 100) || !(incThinkMs >= 100)) throw Error('both think budgets (ms) are required');
+  if (parallelScale.length !== 2 || !parallelScale.every(x => x >= 1)) throw Error('cand-scale,inc-scale (>= 1) are required');
+  if (!(blockGroups >= 1) || !(workers >= 1)) throw Error('block-groups and workers are required');
+  checkFrozen(incRoot); checkFrozen(candRoot);
+  if (!(start >= 1 && start + (groupsTotal - 1) * 64 + 63 <= 2000000000)) throw Error('seed range outside 1..2000000000');
+  const E = require(path.join(incRoot, 'work/trio-evaluation-utils.cjs'));
+  const all = E.scenarios({ start, groups: groupsTotal });
+  const key = r => `${r.seed}:${r.firstLeader}:${r.seat}`, order = new Map(all.map((s, i) => [key(s), i]));
+  fs.mkdirSync(outDir, { recursive: true });
+  const pad = n => String(n).padStart(3, '0'), t0 = realNow();
+  const blocks = [];
+  for (let from = 0; from < groupsTotal; from += blockGroups) {
+    const to = Math.min(groupsTotal, from + blockGroups);
+    const B = { from, to, file: path.join(outDir, `versus-block-${pad(from)}-${pad(to)}.json`), progress: path.join(outDir, `progress-${from}-${to}.jsonl`),
+      scenarios: all.filter(s => { const g = (s.seed - start) / 64; return g >= from && g < to; }), results: new Map(), closed: false };
+    if (fs.existsSync(B.file)) B.closed = true;
+    else if (fs.existsSync(B.progress))
+      for (const line of fs.readFileSync(B.progress, 'utf8').split('\n').filter(Boolean)) { const r = JSON.parse(line); B.results.set(key(r), r); }
+    blocks.push(B);
+  }
+  const blockOf = s => blocks[Math.floor((s.seed - start) / 64 / blockGroups)];
+  function closeIfComplete(B) {
+    if (B.closed || B.results.size < B.scenarios.length) return;
+    const results = [...B.results.values()].sort((x, y) => order.get(key(x)) - order.get(key(y)));
+    fs.writeFileSync(B.file, JSON.stringify({ start, groupsTotal, from: B.from, to: B.to, workers, candThinkMs, incThinkMs, parallelScale,
+      clock: 'thread-cpu-virtual-per-deal', queue: 'shared', wallSec: Math.round((realNow() - t0) / 1000), finishedAt: new Date().toISOString(), results }) + '\n');
+    B.closed = true;
+    console.log(JSON.stringify({ block: path.basename(B.file), matches: results.length }));
+  }
+  blocks.forEach(closeIfComplete);
+  const todo = blocks.filter(B => !B.closed).flatMap(B => B.scenarios.filter(s => !B.results.has(key(s))));
+  const total = all.length;
+  let done = blocks.reduce((n, B) => n + (B.closed ? B.scenarios.length : B.results.size), 0), next = 0;
+  const give = w => {
+    if (next >= todo.length || (stopFile && fs.existsSync(stopFile))) w.postMessage(null);
+    else w.postMessage(todo[next++]);
+  };
+  console.log(JSON.stringify({ start: true, done, total, todo: todo.length, workers }));
+  Promise.all(Array.from({ length: Math.min(workers, todo.length) }, () => new Promise((resolve, reject) => {
+    const w = new Worker(__filename, { workerData: { candRoot, incRoot, candModel, incModel, candThinkMs, incThinkMs, parallelScale } });
+    w.on('message', m => {
+      if (m.result) {
+        const B = blockOf(m.result);
+        if (!B.closed && !B.results.has(key(m.result))) {
+          B.results.set(key(m.result), m.result); fs.appendFileSync(B.progress, JSON.stringify(m.result) + '\n'); done++;
+          console.log(JSON.stringify({ done, total, sec: Math.round((realNow() - t0) / 1000) }));
+          closeIfComplete(B);
+        }
+      }
+      if (m.ready || m.result) give(w);
+    });
+    w.once('error', reject);
+    w.once('exit', code => code === 0 ? resolve() : reject(Error('worker exit ' + code)));
+  }))).then(() => {
+    console.log(JSON.stringify({ finished: true, done, total, stopped: !!(stopFile && fs.existsSync(stopFile)), wallSec: Math.round((realNow() - t0) / 1000) }));
+  }).catch(e => { console.error(e); process.exit(1); });
+}

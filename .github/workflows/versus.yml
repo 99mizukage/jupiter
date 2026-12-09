@@ -1,0 +1,58 @@
+# Matches between two versions of the core (study/versus.cjs): groups of 4 mirrored matches with seeds start + 64 x group,
+# cut into jobs that run at once. Results leave a job only sealed (tools/box.cjs); logs show counts and timings only.
+name: versus
+on:
+  workflow_dispatch:
+    inputs:
+      cand: {description: 'candidate core directory', default: 'core'}
+      inc: {description: 'incumbent core directory', default: 'core'}
+      start: {description: 'first seed', default: '200000001'}
+      groups: {description: 'groups of 4 matches in all', default: '128'}
+      jobs: {description: 'number of jobs', default: '20'}
+      workers: {description: 'matches at once in a job', default: '2'}
+      think: {description: 'think budgets cand,inc (ms)', default: '3000,3000'}
+      scale: {description: 'parallel scales cand,inc', default: '2.5,2.5'}
+      runner: {description: 'ubuntu-24.04 or ubuntu-24.04-arm', default: 'ubuntu-24.04-arm'}
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.s.outputs.shards }}
+    steps:
+      - id: s
+        env: {START: '${{ inputs.start }}', GROUPS: '${{ inputs.groups }}', JOBS: '${{ inputs.jobs }}'}
+        run: |
+          node -e "const S=+process.env.START,G=+process.env.GROUPS,J=+process.env.JOBS;if(!(S>=1&&G>=1&&J>=1&&J<=256&&S+64*G<=2e9))throw Error('bad plan');const s=Array.from({length:J},(_,i)=>{const from=Math.floor(i*G/J),to=Math.floor((i+1)*G/J);return {from,groups:to-from,start:S+64*from}}).filter(x=>x.groups>0);console.log('shards='+JSON.stringify(s))" >> "$GITHUB_OUTPUT"
+  play:
+    needs: plan
+    name: groups ${{ matrix.s.from }}+${{ matrix.s.groups }}
+    strategy:
+      fail-fast: false
+      matrix:
+        s: ${{ fromJSON(needs.plan.outputs.shards) }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24.22.3'}
+      - run: node check/fingerprint.cjs
+      - name: play
+        env: {CAND: '${{ inputs.cand }}', INC: '${{ inputs.inc }}', THINK: '${{ inputs.think }}', SCALE: '${{ inputs.scale }}', WORKERS: '${{ inputs.workers }}'}
+        run: |
+          # the same core on both sides needs two copies: each side loads its own modules
+          if [ "$INC" = "$CAND" ]; then cp -r "$INC" "$RUNNER_TEMP/inc"; INC="$RUNNER_TEMP/inc"; fi
+          node study/versus.cjs "$CAND" "$INC" "$CAND/outputs/arena-qnet/qnet.folded.json" "$INC/outputs/arena-qnet/qnet.folded.json" out \
+            ${{ matrix.s.start }} ${{ matrix.s.groups }} ${{ matrix.s.groups }} "$WORKERS" "${THINK%,*}" "${THINK#*,}" "$SCALE"
+      - name: seal
+        if: always()
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}'}
+        run: |
+          mkdir -p out && tar cf part.tar -C out .
+          node tools/box.cjs seal part.tar versus-${{ matrix.s.from }}.sealed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: 'versus-${{ matrix.s.from }}', path: 'versus-${{ matrix.s.from }}.sealed', retention-days: 90}
