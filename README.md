@@ -18,6 +18,8 @@ The repository holds the compute core and runs its experiments on GitHub Actions
   reference (loss of winning chance, clear errors, 95 % intervals by a bootstrap over matches) and compares two versions.
 - `study/versus.cjs`, `study/match.cjs` — matches between two versions of the core: groups of 4 mirrored matches per seed,
   virtual clock as above; workflow `versus` spreads the groups over jobs, results leave a job sealed.
+- `study/exploit.cjs`, `study/learner.py` — the exploiter: a network trained only against the controller's play-out policy
+  (exact deal value at an empty stock), generation after generation; workflow `exploit` runs independent lines.
 - `.github/workflows/` — jobs.
 
 ## Run
