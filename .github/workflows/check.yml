@@ -1,0 +1,26 @@
+# Control calculation on GitHub's machines (must give check/fingerprint.txt) and a test that the data key opens the data.
+name: check
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24.22.3'}
+      - run: node check/fingerprint.cjs
+      - name: open data
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}'}
+        run: |
+          node tools/open-data.cjs
+          rm data/matches.json
