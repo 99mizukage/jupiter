@@ -1,0 +1,62 @@
+# A version of the core plays the hard positions with the site's budget (study/hardset-play.cjs). Each shard job opens the
+# sealed records, rebuilds the positions, plays its share on 4 threads and uploads the choices sealed; the merge job joins
+# them. Logs show counts and timings only.
+name: hardset-play
+on:
+  workflow_dispatch:
+    inputs:
+      core: {description: 'core directory', default: 'core'}
+      think: {description: 'think budget, ms', default: '3000'}
+      scale: {description: 'parallel scale of the hidden page', default: '2.5'}
+      every: {description: 'take every n-th position (1 = all)', default: '1'}
+      shards: {description: 'JSON list of shard numbers', default: '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]'}
+      of: {description: 'number of shards', default: '20'}
+      runner: {description: 'ubuntu-24.04 or ubuntu-24.04-arm', default: 'ubuntu-24.04-arm'}
+permissions:
+  contents: read
+jobs:
+  shard:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24.22.3'}
+      - run: node check/fingerprint.cjs
+      - name: positions
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}'}
+        run: |
+          node tools/open-data.cjs
+          node study/hardset.cjs extract data/matches.json out/positions.json
+          rm data/matches.json
+      - name: play
+        run: node study/hardset-play.cjs out/positions.json out/play.jsonl --core '${{ inputs.core }}' --think ${{ inputs.think }} --scale ${{ inputs.scale }} --every ${{ inputs.every }} --shard ${{ matrix.shard }} --of ${{ inputs.of }} --threads 4
+      - name: seal
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}'}
+        run: |
+          node tools/box.cjs seal out/play.jsonl out/play-${{ matrix.shard }}.sealed
+          rm out/play.jsonl out/positions.json
+      - uses: actions/upload-artifact@v4
+        with: {name: 'play-${{ matrix.shard }}', path: 'out/play-${{ matrix.shard }}.sealed', retention-days: 90}
+  merge:
+    needs: shard
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24.22.3'}
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'play-*', path: out/parts, merge-multiple: true}
+      - name: merge
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}'}
+        run: |
+          for f in out/parts/*.sealed; do node tools/box.cjs open "$f" "${f%.sealed}.jsonl"; done
+          cat out/parts/*.jsonl > out/choices.jsonl
+          node -e "const r=require('fs').readFileSync('out/choices.jsonl','utf8').trim().split('\n').map(JSON.parse);console.log(JSON.stringify({rows:r.length,chosen:r.filter(x=>x.choice>=0).length,ids:new Set(r.map(x=>x.id)).size}))"
+          node tools/box.cjs seal out/choices.jsonl out/choices.sealed
+      - uses: actions/upload-artifact@v4
+        with: {name: choices, path: out/choices.sealed, retention-days: 90}

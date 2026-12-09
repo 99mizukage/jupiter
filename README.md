@@ -13,6 +13,9 @@ The repository holds the compute core and runs its experiments on GitHub Actions
 - `study/hardset.cjs` — hard positions: every recorded move with 2+ legal moves and cards left in the stock, from deals
   that were lost or drawn; the reference answer is a play-out estimate of every legal move on 4096 common worlds.
   Workflow `hardset` computes it in shards; results leave a job only sealed (`tools/box.cjs`, same key).
+- `study/hardset-play.cjs` — a version of the core plays the hard positions with the site's time budget (virtual clock: thread CPU
+  time scaled to the speed of the site's worker); workflow `hardset-play`. `study/hardset-score.cjs` scores choices against the
+  reference (loss of winning chance, clear errors, 95 % intervals by a bootstrap over matches) and compares two versions.
 - `.github/workflows/` — jobs.
 
 ## Run
