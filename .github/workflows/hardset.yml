@@ -10,6 +10,8 @@ on:
       shards: {description: 'JSON list of shard numbers', default: '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]'}
       of: {description: 'number of shards', default: '20'}
       runner: {description: 'ubuntu-24.04 or ubuntu-24.04-arm', default: 'ubuntu-24.04'}
+      only: {description: 'review: record ids to keep, comma list (empty: hard set = lost and drawn deals of all records)', default: ''}
+      salt: {description: 'seed salt of the worlds (empty: the reference salt)', default: ''}
 permissions:
   contents: read
 jobs:
@@ -26,13 +28,21 @@ jobs:
         with: {node-version: '24.22.3'}
       - run: node check/fingerprint.cjs
       - name: positions
-        env: {DATA_KEY: '${{ secrets.DATA_KEY }}'}
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}', ONLY: '${{ inputs.only }}'}
         run: |
           node tools/open-data.cjs
-          node study/hardset.cjs extract data/matches.json out/positions.json
+          if [ -n "$ONLY" ]; then
+            [[ "$ONLY" =~ ^[m0-9,]+$ ]] || { echo 'bad only'; exit 1; }
+            node study/hardset.cjs extract data/matches.json out/positions.json --all-deals --only "$ONLY"
+          else
+            node study/hardset.cjs extract data/matches.json out/positions.json
+          fi
           rm data/matches.json
       - name: reference
-        run: node study/hardset.cjs reference out/positions.json out/ref.jsonl --worlds ${{ inputs.worlds }} --every ${{ inputs.every }} --shard ${{ matrix.shard }} --of ${{ inputs.of }} --threads 4
+        env: {SALT: '${{ inputs.salt }}'}
+        run: |
+          [[ "$SALT" =~ ^[0-9]*$ ]] || { echo 'bad salt'; exit 1; }
+          node study/hardset.cjs reference out/positions.json out/ref.jsonl --worlds ${{ inputs.worlds }} --every ${{ inputs.every }} --shard ${{ matrix.shard }} --of ${{ inputs.of }} --threads 4 ${SALT:+--salt $SALT}
       - name: seal
         env: {DATA_KEY: '${{ secrets.DATA_KEY }}'}
         run: |

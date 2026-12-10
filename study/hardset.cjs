@@ -2,8 +2,8 @@
 // Hard positions with reference answers. A position = one of our recorded moves with 2+ ordinary legal moves, cards still in
 // the stock (stock 0 is perfect information and solved exactly by the core), in a deal we lost or drew. The reference answer
 // = play-outs of every legal move on W common worlds with their own seed salt (no time limit: the same numbers on every machine).
-//   node study/hardset.cjs extract data/matches.json out/positions.json
-//   node study/hardset.cjs reference out/positions.json out/ref.jsonl --worlds 4096 [--shard 0 --of 1] [--threads 4] [--every 1]
+//   node study/hardset.cjs extract data/matches.json out/positions.json [--all-deals] [--only m0001,m0002]
+//   node study/hardset.cjs reference out/positions.json out/ref.jsonl --worlds 4096 [--salt n] [--shard 0 --of 1] [--threads 4] [--every 1]
 // Logs print counts and timings only, never positions.
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const {Worker, isMainThread, workerData, parentPort} = require('worker_threads');
@@ -18,7 +18,9 @@ function legalOf(o) {
   return S.legalActions({...o, hands: [o.hand, Array(o.opponentCount)], value: {agreed: 6}}, 0).filter(a => ['lead', 'play'].includes(a.type));
 }
 
-function extract(matches) {
+// options (series review): allDeals = also deals we won; only = a set of record ids to keep (others are skipped).
+function extract(matches, {allDeals = false, only = null} = {}) {
+  if (only) matches = matches.filter(m => only.has(m.id));
   const positions = [], n = {matches: matches.length, deals: 0, lostOrDrawn: 0, ambiguous: 0, moves: 0, stockZero: 0, single: 0, combination: 0,
     notLegal: 0, duplicates: 0};
   for (const m of matches) {
@@ -34,7 +36,7 @@ function extract(matches) {
       if (e.type !== 'move' || !e.observation || !Array.isArray(e.action?.cards)) return;
       const r = results.get(e.round);
       if (r === 'ambiguous') { n.ambiguous++; return; }
-      if (r !== 'loss' && r !== 'draw') return;
+      if (!allDeals && r !== 'loss' && r !== 'draw') return;
       n.moves++;
       const o = e.observation;
       if (!(o.stockCount > 0)) { n.stockZero++; return; }
@@ -58,10 +60,10 @@ function extract(matches) {
 
 // One position: play-outs of every legal move on the same worlds. Returns the means and, for every move, the paired standard
 // error of (best - move), the quantity a lost chance is measured in.
-function reference(p, policy, P, worlds) {
+function reference(p, policy, P, worlds, seedSalt = REF_SALT) {
   const t = Date.now();
   const e = P.evaluateCandidates({...p.observation, value: {agreed: 1, lastProposer: null, pending: null}}, p.legal, policy,
-    {maxMs: Infinity, minWorlds: 1, maxWorlds: worlds, seedSalt: REF_SALT});
+    {maxMs: Infinity, minWorlds: 1, maxWorlds: worlds, seedSalt});
   if (e.status !== 'estimated') return {id: p.id, status: e.status, reason: e.reason ?? null, ms: Date.now() - t};
   const best = e.means.indexOf(Math.max(...e.means)), k = e.evidence.length;
   const se = p.legal.map((_, i) => {
@@ -71,27 +73,30 @@ function reference(p, policy, P, worlds) {
   return {id: p.id, status: e.status, worlds: e.worlds, rejected: e.rejected, means: e.means, pointMeans: e.pointMeans, best, se, ms: Date.now() - t};
 }
 
+function strArg(name, fallback) { const i = process.argv.indexOf('--' + name); return i > 0 ? String(process.argv[i + 1]) : fallback; }
 function arg(name, fallback) { const i = process.argv.indexOf('--' + name); return i > 0 ? Number(process.argv[i + 1]) : fallback; }
 
 if (!isMainThread) {
   const B = require(path.join(CORE, 'work/arena-browser.cjs')), P = require(path.join(CORE, 'work/arena-playout.cjs'));
   const policy = B.playoutPolicy(JSON.parse(fs.readFileSync(path.join(CORE, 'outputs/arena-qnet/qnet.folded.json'), 'utf8')));
-  for (const p of workerData.positions) parentPort.postMessage(reference(p, policy, P, workerData.worlds));
+  for (const p of workerData.positions) parentPort.postMessage(reference(p, policy, P, workerData.worlds, workerData.salt));
 } else if (require.main === module) {
   const [cmd, input, output] = process.argv.slice(2);
   if (cmd === 'extract') {
-    const {positions, counts} = extract(JSON.parse(fs.readFileSync(input, 'utf8')));
+    const onlyList = strArg('only', '');
+    const {positions, counts} = extract(JSON.parse(fs.readFileSync(input, 'utf8')), {allDeals: process.argv.includes('--all-deals'),
+      only: onlyList ? new Set(onlyList.split(',')) : null});
     fs.mkdirSync(path.dirname(output), {recursive: true});
     fs.writeFileSync(output, JSON.stringify(positions));
     console.log(JSON.stringify(counts));
   } else if (cmd === 'reference') {
-    const worlds = arg('worlds', 4096), shard = arg('shard', 0), of = arg('of', 1), threads = arg('threads', 4), every = arg('every', 1);
+    const salt = arg('salt', REF_SALT), worlds = arg('worlds', 4096), shard = arg('shard', 0), of = arg('of', 1), threads = arg('threads', 4), every = arg('every', 1);
     const all = JSON.parse(fs.readFileSync(input, 'utf8'));
     const mine = all.filter((_, i) => i % every === 0).filter((_, i) => i % of === shard);
     const results = new Map(), started = Date.now();
     let done = 0;
     const runs = Array.from({length: threads}, (_, w) => new Promise((resolve, reject) => {
-      const worker = new Worker(__filename, {workerData: {worlds, positions: mine.filter((_, i) => i % threads === w)}});
+      const worker = new Worker(__filename, {workerData: {worlds, salt, positions: mine.filter((_, i) => i % threads === w)}});
       worker.on('message', r => {
         results.set(r.id, r);
         if (++done % 25 === 0 || done === mine.length) console.log(`${done}/${mine.length} positions, ${((Date.now() - started) / 60000).toFixed(1)} min`);
@@ -108,13 +113,13 @@ if (!isMainThread) {
       const ms = rows.map(r => r.ms).sort((a, b) => a - b), q = x => ms[Math.min(ms.length - 1, Math.floor(x * ms.length))];
       const byLegal = {};
       mine.forEach((p, i) => { const k = p.legal.length; (byLegal[k] ||= []).push(rows[i].ms); });
-      console.log(JSON.stringify({positions: rows.length, estimated: rows.filter(r => r.status === 'estimated').length, worlds,
+      console.log(JSON.stringify({positions: rows.length, salt, estimated: rows.filter(r => r.status === 'estimated').length, worlds,
         wallMin: +((Date.now() - started) / 60000).toFixed(2), threads, msMedian: q(.5), msP90: q(.9), msMax: ms.at(-1),
         msPerLegalMedian: Object.fromEntries(Object.entries(byLegal).map(([k, v]) => [k, v.sort((a, b) => a - b)[v.length >> 1]])),
         hash: h.digest('hex'), node: process.version, arch: process.arch}));
     }, error => { console.error(error.message); process.exit(1); });
   } else {
-    console.error('usage: extract <matches.json> <positions.json> | reference <positions.json> <out.jsonl> [--worlds W --shard i --of n --threads k --every m]');
+    console.error('usage: extract <matches.json> <positions.json> [--all-deals --only m1,m2] | reference <positions.json> <out.jsonl> [--worlds W --salt s --shard i --of n --threads k --every m]');
     process.exit(2);
   }
 }
