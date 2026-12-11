@@ -5,6 +5,7 @@
 // arm H: the model of people (study/human.cjs). The two arms play the same deals against the same opponent with the same
 // random numbers. Opponents: 'person' (the model, a move drawn by its probabilities) or 'mirror' (the pilot policy).
 //   node study/people-bench.cjs run --model m.json --from S --seeds n --worlds W --opponent person|mirror --out v.json [--threads 4 --net E.json]
+//   With --ours E.json the two arms play the opponent of the play-outs by the model of people; arm H plays our side with network E.
 //   With --net the arms are the shipped network (M) and network E (H) in the play-outs of the two sides, each arm without the model of people.
 //   node study/people-bench.cjs compare v.json   (H − M paired by seed, mean of the two seats; 95 % by resampling seeds)
 const {Worker, isMainThread, workerData, parentPort} = require('worker_threads');
@@ -76,13 +77,15 @@ function deal(seed, me, decide, opponent) {
 function arg(name, fallback) { const i = process.argv.indexOf('--' + name); return i > 0 ? process.argv[i + 1] : fallback; }
 
 if (!isMainThread && workerData?.role === 'people-bench') {
-  const {model, seeds, worlds, opponentKind, netE} = workerData;
+  const {model, seeds, worlds, opponentKind, netE, oursOnly} = workerData;
   const B = require(path.join(CORE, 'work/arena-browser.cjs'));
   const qnet = JSON.parse(fs.readFileSync(path.join(CORE, 'outputs/arena-qnet/qnet.folded.json'), 'utf8'));
   const pilot = B.playoutPolicy(qnet), net = N.compile(qnet), people = H.policy(model, pilot);
   // --net (idea 3): arm M = play-outs with the shipped network on the two sides, arm H = the same with network E; no model of people inside
   const pilotE = netE ? B.playoutPolicy(netE) : null;
-  const innerM = pilot, innerH = netE ? pilotE : (s, p) => p === 0 ? pilot(s, p) : people(s, p);
+  // --ours (ideas 1+3): the two arms keep the model of people for the opponent; arm H plays our side of the play-outs with network E
+  const innerM = oursOnly ? (s, p) => p === 0 ? pilot(s, p) : people(s, p) : pilot;
+  const innerH = oursOnly ? (s, p) => p === 0 ? pilotE(s, p) : people(s, p) : netE ? pilotE : (s, p) => p === 0 ? pilot(s, p) : people(s, p);
   const rows = [];
   for (const seed of seeds) for (const me of [0, 1]) {
     const vals = [];
@@ -99,12 +102,12 @@ if (!isMainThread && workerData?.role === 'people-bench') {
   if (cmd === 'run') {
     const model = JSON.parse(fs.readFileSync(arg('model'), 'utf8')), from = Number(arg('from')), count = Number(arg('seeds'));
     const worlds = Number(arg('worlds', 128)), opponentKind = arg('opponent', 'person'), threads = Number(arg('threads', 4)), out = arg('out');
-    const netE = arg('net') ? JSON.parse(fs.readFileSync(arg('net'), 'utf8')) : null;
+    const oursOnly = !!arg('ours'), netE = arg('net') || arg('ours') ? JSON.parse(fs.readFileSync(arg('net') || arg('ours'), 'utf8')) : null;
     if (!(from >= 1 && count >= 1) || !['person', 'mirror'].includes(opponentKind) || !out) { console.error('bad arguments'); process.exit(2); }
     const seeds = Array.from({length: count}, (_, i) => from + i), t0 = Date.now();
     let done = 0;
     Promise.all(Array.from({length: threads}, (_, w) => new Promise((resolve, reject) => {
-      const worker = new Worker(__filename, {workerData: {role: 'people-bench', model, worlds, opponentKind, netE, seeds: seeds.filter((_, i) => i % threads === w)}});
+      const worker = new Worker(__filename, {workerData: {role: 'people-bench', model, worlds, opponentKind, netE, oursOnly, seeds: seeds.filter((_, i) => i % threads === w)}});
       worker.on('message', m => { if (m.progress) { if (++done % 20 === 0) console.log(`${done} deals x2, ${((Date.now() - t0) / 60000).toFixed(1)} min`); } else resolve(m.rows); });
       worker.once('error', reject);
     }))).then(parts => {

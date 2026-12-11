@@ -12,6 +12,7 @@ on:
       opponent: {description: 'person or mirror', default: 'person'}
       runner: {description: 'ubuntu-24.04 or ubuntu-24.04-arm', default: 'ubuntu-24.04-arm'}
       net: {description: 'exploit run:line:gen whose network E is arm H (empty: the model of people in the play-outs)', default: ''}
+      net_side: {description: 'two (E on the two sides, no model of people) or ours (E on our side, the opponent by the model of people)', default: 'two'}
 permissions:
   contents: read
   actions: read
@@ -39,12 +40,12 @@ jobs:
           gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "exploit-$LINE" -D ex
           node tools/box.cjs open "ex/models-$LINE.sealed" ex/models.tar && tar xf ex/models.tar -C ex && cp "ex/models/E$GEN.json" out/E.json
       - name: bench
-        env: {DATA_KEY: '${{ secrets.DATA_KEY }}', FROM: '${{ inputs.from }}', PER: '${{ inputs.per }}', WORLDS: '${{ inputs.worlds }}', OPP: '${{ inputs.opponent }}'}
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}', FROM: '${{ inputs.from }}', PER: '${{ inputs.per }}', WORLDS: '${{ inputs.worlds }}', OPP: '${{ inputs.opponent }}', SIDE: '${{ inputs.net_side }}'}
         run: |
           [[ "$FROM" =~ ^[0-9]+$ && "$PER" =~ ^[0-9]+$ && "$WORLDS" =~ ^[0-9]+$ && "$OPP" =~ ^(person|mirror)$ ]] || { echo 'bad input'; exit 1; }
           node tools/box.cjs open out/human/human-model.sealed out/model.json
           START=$((FROM + ${{ matrix.shard }} * PER))
-          NETARG=''; if [ -f out/E.json ]; then NETARG='--net out/E.json'; fi
+          NETARG=''; if [ -f out/E.json ]; then if [ "$SIDE" = ours ]; then NETARG='--ours out/E.json'; else NETARG='--net out/E.json'; fi; fi
           node study/people-bench.cjs run $NETARG --model out/model.json --from "$START" --seeds "$PER" --worlds "$WORLDS" --opponent "$OPP" --threads 4 --out out/values-${{ matrix.shard }}.json
           rm -f out/model.json out/E.json
       - uses: actions/upload-artifact@v4
