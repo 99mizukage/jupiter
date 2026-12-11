@@ -146,7 +146,7 @@ function policy(model, pilot) {
 
 function arg(name, fallback) { const i = process.argv.indexOf('--' + name); return i > 0 ? process.argv[i + 1] : fallback; }
 
-if (!isMainThread) {
+if (!isMainThread && workerData?.role === 'people-rows') {
   const {dealsJson, K} = workerData;
   const net = N.compile(JSON.parse(fs.readFileSync(path.join(CORE, 'outputs/arena-qnet/qnet.folded.json'), 'utf8')));
   for (const d of JSON.parse(dealsJson)) {
@@ -164,7 +164,7 @@ if (!isMainThread) {
     const mine = deals.filter((_, i) => i % of === shard), out = fs.createWriteStream(a2), t0 = Date.now();
     let n = 0;
     Promise.all(Array.from({length: threads}, (_, w) => new Promise((resolve, reject) => {
-      const worker = new Worker(__filename, {workerData: {dealsJson: JSON.stringify(mine.filter((_, i) => i % threads === w)), K}});
+      const worker = new Worker(__filename, {workerData: {role: 'people-rows', dealsJson: JSON.stringify(mine.filter((_, i) => i % threads === w)), K}});
       worker.on('message', m => { if (m.done) return; out.write(JSON.stringify(m) + '\n'); n++; });
       worker.on('error', reject); worker.on('exit', c => c ? reject(Error('exit ' + c)) : resolve());
     }))).then(() => { out.end(); console.log(JSON.stringify({deals: mine.length, rows: n, minutes: +((Date.now() - t0) / 60000).toFixed(2)})); },

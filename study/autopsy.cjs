@@ -85,7 +85,7 @@ function playout(policy, world, action, me) {
 
 function arg(name, fallback) { const i = process.argv.indexOf('--' + name); return i > 0 ? process.argv[i + 1] : fallback; }
 
-if (!isMainThread) {
+if (!isMainThread && workerData?.role === 'autopsy') {
   const {dealsJson, worlds, salt, humanModel} = workerData;
   const B = require(path.join(CORE, 'work/arena-browser.cjs'));
   const pilot = B.playoutPolicy(JSON.parse(fs.readFileSync(path.join(CORE, 'outputs/arena-qnet/qnet.folded.json'), 'utf8')));
@@ -106,7 +106,7 @@ if (!isMainThread) {
     let done = 0, rows = 0;
     Promise.all(Array.from({length: threads}, (_, w) => new Promise((resolve, reject) => {
       const part = mine.filter((_, i) => i % threads === w);
-      const worker = new Worker(__filename, {workerData: {dealsJson: JSON.stringify(part), worlds, salt, humanModel}});
+      const worker = new Worker(__filename, {workerData: {role: 'autopsy', dealsJson: JSON.stringify(part), worlds, salt, humanModel}});
       worker.on('message', m => { if (m.done) return; out.write(JSON.stringify(m) + '\n'); if (++rows % 500 === 0) console.log(`${rows} positions, ${((Date.now() - started) / 60000).toFixed(1)} min`); });
       worker.on('error', reject); worker.on('exit', c => c ? reject(Error('worker exit ' + c)) : resolve());
     }))).then(() => { out.end(); console.log(JSON.stringify({rows, minutes: +((Date.now() - started) / 60000).toFixed(2), worlds, human: !!humanFile})); },
