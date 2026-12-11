@@ -1,0 +1,62 @@
+# Model of people (study/human.cjs): shard jobs build the opponents' moves of the played-out deals on K hindsight worlds; the
+# merge job fits the model and its baseline on the earlier matches, scores them on the later ones and uploads the two sealed
+# (artifact human-model = the model, people-fit = the report). Logs show counts and log-likelihoods only.
+name: people
+on:
+  workflow_dispatch:
+    inputs:
+      k: {description: 'hindsight worlds per move', default: '8'}
+      shards: {description: 'JSON list of shard numbers', default: '[0,1,2,3,4,5,6,7,8,9]'}
+      of: {description: 'number of shards', default: '10'}
+      runner: {description: 'ubuntu-24.04 or ubuntu-24.04-arm', default: 'ubuntu-24.04-arm'}
+permissions:
+  contents: read
+jobs:
+  shard:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24.22.3'}
+      - run: node check/fingerprint.cjs
+      - name: rows
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}', K: '${{ inputs.k }}'}
+        run: |
+          [[ "$K" =~ ^[0-9]+$ ]] || { echo 'bad input'; exit 1; }
+          node tools/open-data.cjs
+          node study/human.cjs data data/matches.json out/rows.jsonl --k "$K" --shard ${{ matrix.shard }} --of ${{ inputs.of }} --threads 4
+          rm data/matches.json
+          node tools/box.cjs seal out/rows.jsonl out/people-${{ matrix.shard }}.sealed
+          rm out/rows.jsonl
+      - uses: actions/upload-artifact@v4
+        with: {name: 'people-${{ matrix.shard }}', path: 'out/people-${{ matrix.shard }}.sealed', retention-days: 90}
+  fit:
+    needs: shard
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24.22.3'}
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'people-*', path: out/parts, merge-multiple: true}
+      - name: fit
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}'}
+        run: |
+          for f in out/parts/*.sealed; do node tools/box.cjs open "$f" "${f%.sealed}.jsonl"; done
+          cat out/parts/*.jsonl > out/rows.jsonl
+          node study/human.cjs fit out/rows.jsonl out/model.json out/fit.json > /dev/null
+          node -e "const r=require('./out/fit.json');console.log(JSON.stringify({rows:r.rows,testRecords:r.testRecords}))"
+          mkdir -p out/m && node tools/box.cjs seal out/model.json out/m/human-model.sealed
+          node tools/box.cjs seal out/fit.json out/m/people-fit.sealed
+          node tools/box.cjs seal out/rows.jsonl out/m/people-rows.sealed
+      - uses: actions/upload-artifact@v4
+        with: {name: human-model, path: out/m/human-model.sealed, retention-days: 90}
+      - uses: actions/upload-artifact@v4
+        with: {name: people-fit, path: out/m/people-fit.sealed, retention-days: 90}
+      - uses: actions/upload-artifact@v4
+        with: {name: people-rows, path: out/m/people-rows.sealed, retention-days: 90}
