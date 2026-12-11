@@ -1,0 +1,61 @@
+# One version of the core against the model person, deal by deal (study/vs-people.cjs): shard s plays seeds from + s*per ...
+# from + (s+1)*per - 1 at the two seats. The model is the sealed artifact human-model of run model_run. Values of bench deals only.
+name: vs-people
+on:
+  workflow_dispatch:
+    inputs:
+      core: {description: 'core directory of the version', required: true}
+      side: {description: 'people = play-out checks against the model of people (study/people-side.cjs, the 0.2.74 page); empty: the core as it is', default: ''}
+      think: {description: 'think budget (ms)', default: '3000'}
+      scale: {description: 'parallel scale W', default: '1.8'}
+      model_run: {description: 'run id with the artifact human-model', required: true}
+      from: {description: 'first seed', required: true}
+      per: {description: 'seeds per shard', default: '200'}
+      shards: {description: 'JSON list of shard numbers', default: '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]'}
+      runner: {description: 'ubuntu-24.04 or ubuntu-24.04-arm', default: 'ubuntu-24.04-arm'}
+permissions:
+  contents: read
+  actions: read
+jobs:
+  shard:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24.22.3'}
+      - run: node check/fingerprint.cjs
+      - uses: actions/download-artifact@v4
+        with: {name: human-model, path: out/human, run-id: '${{ inputs.model_run }}', github-token: '${{ github.token }}'}
+      - name: play
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}', CORE_IN: '${{ inputs.core }}', SIDE: '${{ inputs.side }}', THINK: '${{ inputs.think }}', SCALE: '${{ inputs.scale }}', FROM: '${{ inputs.from }}', PER: '${{ inputs.per }}'}
+        run: |
+          set -e
+          [[ "$CORE_IN" =~ ^core-[0-9]+$ && "$SIDE" =~ ^(people)?$ && "$THINK" =~ ^[0-9]+$ && "$SCALE" =~ ^[0-9.]+$ && "$FROM" =~ ^[0-9]+$ && "$PER" =~ ^[0-9]+$ ]] || { echo 'bad input'; exit 1; }
+          ROOT="$CORE_IN"
+          if [ "$SIDE" = people ]; then
+            cp -r "$CORE_IN" "$RUNNER_TEMP/side"
+            mv "$RUNNER_TEMP/side/work/arena-browser.cjs" "$RUNNER_TEMP/side/work/arena-browser-base.cjs"
+            cp study/people-side.cjs "$RUNNER_TEMP/side/work/arena-browser.cjs"
+            ROOT="$RUNNER_TEMP/side"
+          fi
+          node tools/box.cjs open out/human/human-model.sealed out/model.json
+          START=$((FROM + ${{ matrix.shard }} * PER))
+          node study/vs-people.cjs run "$ROOT" --model out/model.json --from "$START" --seeds "$PER" --think "$THINK" --scale "$SCALE" --threads 4 --out out/values-${{ matrix.shard }}.json
+          rm -f out/model.json
+      - uses: actions/upload-artifact@v4
+        with: {name: 'values-${{ matrix.shard }}', path: 'out/values-${{ matrix.shard }}.json', retention-days: 90}
+  merge:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'values-*', path: out/parts, merge-multiple: true}
+      - run: node -e "const fs=require('fs');const all=fs.readdirSync('out/parts').flatMap(f=>JSON.parse(fs.readFileSync('out/parts/'+f,'utf8')));fs.writeFileSync('out/values.json',JSON.stringify(all));console.log('deals',all.length)"
+      - uses: actions/upload-artifact@v4
+        with: {name: values, path: out/values.json, retention-days: 90}

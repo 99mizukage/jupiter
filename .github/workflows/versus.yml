@@ -13,7 +13,7 @@ on:
       think: {description: 'think budgets cand,inc (ms)', default: '3000,3000'}
       scale: {description: 'parallel scales cand,inc', default: '2.5,2.5'}
       runner: {description: 'ubuntu-24.04 or ubuntu-24.04-arm', default: 'ubuntu-24.04-arm'}
-      exploiter: {description: 'exploiter as the candidate, <exploit run id>:<line>:<generation> (empty: the cand core)', default: ''}
+      exploiter: {description: 'candidate side: <exploit run id>:<line>:<generation> = the exploiter; people = the cand core with play-out checks against the model of people (study/people-side.cjs, the 0.2.74 page); empty: the cand core', default: ''}
 permissions:
   contents: read
   actions: read
@@ -43,7 +43,7 @@ jobs:
         with: {node-version: '24.22.3'}
       - run: node check/fingerprint.cjs
       - name: exploiter
-        if: inputs.exploiter != ''
+        if: inputs.exploiter != '' && inputs.exploiter != 'people'
         env: {GH_TOKEN: '${{ github.token }}', DATA_KEY: '${{ secrets.DATA_KEY }}', EX: '${{ inputs.exploiter }}'}
         run: |
           set -e
@@ -56,6 +56,15 @@ jobs:
           cp study/exploiter-side.cjs "$RUNNER_TEMP/side/work/arena-browser.cjs"
           echo "SIDE=$RUNNER_TEMP/side" >> "$GITHUB_ENV"
           echo "SIDE_MODEL=$RUNNER_TEMP/ex/models/E$GEN.json" >> "$GITHUB_ENV"
+      - name: people side
+        if: inputs.exploiter == 'people'
+        env: {CAND_IN: '${{ inputs.cand }}'}
+        run: |
+          set -e
+          cp -r "$CAND_IN" "$RUNNER_TEMP/side"
+          mv "$RUNNER_TEMP/side/work/arena-browser.cjs" "$RUNNER_TEMP/side/work/arena-browser-base.cjs"
+          cp study/people-side.cjs "$RUNNER_TEMP/side/work/arena-browser.cjs"
+          echo "SIDE=$RUNNER_TEMP/side" >> "$GITHUB_ENV"
       - name: play
         env: {CAND_IN: '${{ inputs.cand }}', INC: '${{ inputs.inc }}', THINK: '${{ inputs.think }}', SCALE: '${{ inputs.scale }}', WORKERS: '${{ inputs.workers }}'}
         run: |
