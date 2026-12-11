@@ -1,0 +1,34 @@
+# The opponent's raise as information (study/raise.cjs): fit P(raise | strength) on the earlier records, then the plain and the
+# weighted chance at the later accepted raises. Outputs sealed; logs show counts only.
+name: raise-signal
+on:
+  workflow_dispatch:
+    inputs:
+      worlds: {description: 'worlds per position', default: '512'}
+      runner: {description: 'ubuntu-24.04 or ubuntu-24.04-arm', default: 'ubuntu-24.04-arm'}
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24.22.3'}
+      - run: node check/fingerprint.cjs
+      - name: fit and calib
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}', WORLDS: '${{ inputs.worlds }}'}
+        run: |
+          [[ "$WORLDS" =~ ^[0-9]+$ ]] || { echo 'bad input'; exit 1; }
+          node tools/open-data.cjs
+          mkdir -p out/m
+          node study/raise.cjs fit data/matches.json out/raise-model.json
+          node study/raise.cjs calib data/matches.json out/raise-model.json out/calib.jsonl --worlds "$WORLDS" --threads 4
+          rm data/matches.json
+          node study/raise.cjs report out/calib.jsonl > out/report.json
+          node tools/box.cjs seal out/raise-model.json out/m/raise-model.sealed
+          node tools/box.cjs seal out/calib.jsonl out/m/raise-calib.sealed
+          node tools/box.cjs seal out/report.json out/m/raise-report.sealed
+      - uses: actions/upload-artifact@v4
+        with: {name: raise-signal, path: out/m/, retention-days: 90}
