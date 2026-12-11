@@ -1,0 +1,31 @@
+# In-match adaptation (study/adapt.cjs) on the rows and the model of a people run. Report sealed; logs show counts only.
+name: adapt
+on:
+  workflow_dispatch:
+    inputs:
+      people_run: {description: 'run id with the artifacts people-rows and human-model', required: true}
+permissions:
+  contents: read
+  actions: read
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24.22.3'}
+      - uses: actions/download-artifact@v4
+        with: {name: people-rows, path: out/in, run-id: '${{ inputs.people_run }}', github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@v4
+        with: {name: human-model, path: out/in, run-id: '${{ inputs.people_run }}', github-token: '${{ github.token }}'}
+      - name: adapt
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}'}
+        run: |
+          node tools/box.cjs open out/in/people-rows.sealed out/rows.jsonl
+          node tools/box.cjs open out/in/human-model.sealed out/model.json
+          node study/adapt.cjs out/rows.jsonl out/model.json out/report.json
+          mkdir -p out/m && node tools/box.cjs seal out/report.json out/m/adapt-report.sealed
+          rm out/rows.jsonl out/model.json
+      - uses: actions/upload-artifact@v4
+        with: {name: adapt, path: out/m/adapt-report.sealed, retention-days: 90}
