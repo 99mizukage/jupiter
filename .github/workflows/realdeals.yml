@@ -1,0 +1,68 @@
+# Bench on real recorded deals (study/realdeals.cjs): each shard job opens the sealed records, rebuilds the autopsy's positions
+# (same list everywhere) and lets one version of the core choose its move at its share of them; the merge job joins the shards and
+# uploads the choices sealed. Scoring against the autopsy rows happens with compare. Logs show counts and timings only.
+name: realdeals
+on:
+  workflow_dispatch:
+    inputs:
+      core: {description: 'core directory of the version', required: true}
+      side: {description: 'people = play-out checks against the model of people (study/people-side.cjs, the 0.2.74 page); empty: the core as it is', default: ''}
+      think: {description: 'think budget (ms)', default: '3000'}
+      scale: {description: 'parallel scale W', default: '1.8'}
+      shards: {description: 'JSON list of shard numbers', default: '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]'}
+      of: {description: 'number of shards', default: '20'}
+      runner: {description: 'ubuntu-24.04 or ubuntu-24.04-arm', default: 'ubuntu-24.04-arm'}
+permissions:
+  contents: read
+jobs:
+  shard:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24.22.3'}
+      - run: node check/fingerprint.cjs
+      - name: choose
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}', CORE_IN: '${{ inputs.core }}', SIDE: '${{ inputs.side }}', THINK: '${{ inputs.think }}', SCALE: '${{ inputs.scale }}', OF: '${{ inputs.of }}'}
+        run: |
+          set -e
+          [[ "$CORE_IN" =~ ^core-[0-9]+$ && "$SIDE" =~ ^(people)?$ && "$THINK" =~ ^[0-9]+$ && "$SCALE" =~ ^[0-9.]+$ && "$OF" =~ ^[0-9]+$ ]] || { echo 'bad input'; exit 1; }
+          ROOT="$CORE_IN"
+          if [ "$SIDE" = people ]; then
+            cp -r "$CORE_IN" "$RUNNER_TEMP/side"
+            mv "$RUNNER_TEMP/side/work/arena-browser.cjs" "$RUNNER_TEMP/side/work/arena-browser-base.cjs"
+            cp study/people-side.cjs "$RUNNER_TEMP/side/work/arena-browser.cjs"
+            ROOT="$RUNNER_TEMP/side"
+          fi
+          node tools/open-data.cjs
+          mkdir -p out
+          node study/realdeals.cjs choose data/matches.json "$ROOT" out/choices.jsonl --think "$THINK" --scale "$SCALE" --shard ${{ matrix.shard }} --of "$OF" --threads 4
+          rm data/matches.json
+          node tools/box.cjs seal out/choices.jsonl out/choices-${{ matrix.shard }}.sealed
+          rm out/choices.jsonl
+      - uses: actions/upload-artifact@v4
+        with: {name: 'choices-${{ matrix.shard }}', path: 'out/choices-${{ matrix.shard }}.sealed', retention-days: 90}
+  merge:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '24.22.3'}
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'choices-*', path: out/parts, merge-multiple: true}
+      - name: merge
+        env: {DATA_KEY: '${{ secrets.DATA_KEY }}'}
+        run: |
+          for f in out/parts/*.sealed; do node tools/box.cjs open "$f" "${f%.sealed}.jsonl"; done
+          cat out/parts/*.jsonl > out/choices.jsonl
+          echo "positions $(wc -l < out/choices.jsonl)"
+          mkdir -p out/m && node tools/box.cjs seal out/choices.jsonl out/m/choices.sealed
+      - uses: actions/upload-artifact@v4
+        with: {name: choices, path: out/m/choices.sealed, retention-days: 90}
