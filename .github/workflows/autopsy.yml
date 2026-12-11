@@ -36,6 +36,7 @@ jobs:
         run: |
           [[ "$SALT" =~ ^[0-9]+$ && "$WORLDS" =~ ^[0-9]+$ ]] || { echo 'bad input'; exit 1; }
           node tools/open-data.cjs
+          mkdir -p out
           HUMAN=''
           if [ -n "$HUMAN_RUN" ]; then node tools/box.cjs open out/human/human-model.sealed out/human/model.json; HUMAN='--human out/human/model.json'; fi
           node study/autopsy.cjs run data/matches.json out/rows.jsonl --worlds "$WORLDS" --shard ${{ matrix.shard }} --of ${{ inputs.of }} --threads 4 --salt "$SALT" $HUMAN

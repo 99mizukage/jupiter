@@ -29,6 +29,7 @@ jobs:
         run: |
           [[ "$K" =~ ^[0-9]+$ ]] || { echo 'bad input'; exit 1; }
           node tools/open-data.cjs
+          mkdir -p out
           node study/human.cjs data data/matches.json out/rows.jsonl --k "$K" --shard ${{ matrix.shard }} --of ${{ inputs.of }} --threads 4
           rm data/matches.json
           node tools/box.cjs seal out/rows.jsonl out/people-${{ matrix.shard }}.sealed
