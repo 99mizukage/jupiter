@@ -12,6 +12,7 @@ on:
       runner: {description: 'ubuntu-24.04 or ubuntu-24.04-arm', default: 'ubuntu-24.04'}
       only: {description: 'review: record ids to keep, comma list (empty: hard set = lost and drawn deals of all records)', default: ''}
       salt: {description: 'seed salt of the worlds (empty: the reference salt)', default: ''}
+      people: {description: 'yes: the opponent in the play-outs moves by the model of people of 0.2.74; empty: the pilot policy', default: ''}
 permissions:
   contents: read
 jobs:
@@ -39,10 +40,10 @@ jobs:
           fi
           rm data/matches.json
       - name: reference
-        env: {SALT: '${{ inputs.salt }}'}
+        env: {SALT: '${{ inputs.salt }}', PEOPLE: '${{ inputs.people }}'}
         run: |
           [[ "$SALT" =~ ^[0-9]*$ ]] || { echo 'bad salt'; exit 1; }
-          node study/hardset.cjs reference out/positions.json out/ref.jsonl --worlds ${{ inputs.worlds }} --every ${{ inputs.every }} --shard ${{ matrix.shard }} --of ${{ inputs.of }} --threads 4 ${SALT:+--salt $SALT}
+          node study/hardset.cjs reference out/positions.json out/ref.jsonl --worlds ${{ inputs.worlds }} --every ${{ inputs.every }} --shard ${{ matrix.shard }} --of ${{ inputs.of }} --threads 4 ${SALT:+--salt $SALT} ${PEOPLE:+--people}
       - name: seal
         env: {DATA_KEY: '${{ secrets.DATA_KEY }}'}
         run: |

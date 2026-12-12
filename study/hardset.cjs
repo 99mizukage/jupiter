@@ -3,7 +3,9 @@
 // the stock (stock 0 is perfect information and solved exactly by the core), in a deal we lost or drew. The reference answer
 // = play-outs of every legal move on W common worlds with their own seed salt (no time limit: the same numbers on every machine).
 //   node study/hardset.cjs extract data/matches.json out/positions.json [--all-deals] [--only m0001,m0002]
-//   node study/hardset.cjs reference out/positions.json out/ref.jsonl --worlds 4096 [--salt n] [--shard 0 --of 1] [--threads 4] [--every 1]
+//   node study/hardset.cjs reference out/positions.json out/ref.jsonl --worlds 4096 [--salt n] [--shard 0 --of 1] [--threads 4] [--every 1] [--people]
+// --people: the opponent inside the play-outs moves by the model of people of 0.2.74 (core-0274/work/arena-people.cjs), our side
+// keeps the play-out policy, as the 0.2.74 page checks its moves (review of 12.12.2026).
 // Logs print counts and timings only, never positions.
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const {Worker, isMainThread, workerData, parentPort} = require('worker_threads');
@@ -78,8 +80,10 @@ function arg(name, fallback) { const i = process.argv.indexOf('--' + name); retu
 
 if (!isMainThread) {
   const B = require(path.join(CORE, 'work/arena-browser.cjs')), P = require(path.join(CORE, 'work/arena-playout.cjs'));
-  const policy = B.playoutPolicy(JSON.parse(fs.readFileSync(path.join(CORE, 'outputs/arena-qnet/qnet.folded.json'), 'utf8')));
-  for (const p of workerData.positions) parentPort.postMessage(reference(p, policy, P, workerData.worlds, workerData.salt));
+  const net = JSON.parse(fs.readFileSync(path.join(CORE, 'outputs/arena-qnet/qnet.folded.json'), 'utf8')), policy = B.playoutPolicy(net);
+  const Pp = workerData.people ? require(path.join(__dirname, '..', 'core-0274', 'work', 'arena-people.cjs')) : null, person = Pp?.people(net, policy);
+  for (const p of workerData.positions)
+    parentPort.postMessage(reference(p, Pp ? Pp.twoSided(policy, person, p.observation.player) : policy, P, workerData.worlds, workerData.salt));
 } else if (require.main === module) {
   const [cmd, input, output] = process.argv.slice(2);
   if (cmd === 'extract') {
@@ -96,7 +100,7 @@ if (!isMainThread) {
     const results = new Map(), started = Date.now();
     let done = 0;
     const runs = Array.from({length: threads}, (_, w) => new Promise((resolve, reject) => {
-      const worker = new Worker(__filename, {workerData: {worlds, salt, positions: mine.filter((_, i) => i % threads === w)}});
+      const worker = new Worker(__filename, {workerData: {worlds, salt, people: process.argv.includes('--people'), positions: mine.filter((_, i) => i % threads === w)}});
       worker.on('message', r => {
         results.set(r.id, r);
         if (++done % 25 === 0 || done === mine.length) console.log(`${done}/${mine.length} positions, ${((Date.now() - started) / 60000).toFixed(1)} min`);
@@ -113,7 +117,7 @@ if (!isMainThread) {
       const ms = rows.map(r => r.ms).sort((a, b) => a - b), q = x => ms[Math.min(ms.length - 1, Math.floor(x * ms.length))];
       const byLegal = {};
       mine.forEach((p, i) => { const k = p.legal.length; (byLegal[k] ||= []).push(rows[i].ms); });
-      console.log(JSON.stringify({positions: rows.length, salt, estimated: rows.filter(r => r.status === 'estimated').length, worlds,
+      console.log(JSON.stringify({positions: rows.length, salt, people: process.argv.includes('--people'), estimated: rows.filter(r => r.status === 'estimated').length, worlds,
         wallMin: +((Date.now() - started) / 60000).toFixed(2), threads, msMedian: q(.5), msP90: q(.9), msMax: ms.at(-1),
         msPerLegalMedian: Object.fromEntries(Object.entries(byLegal).map(([k, v]) => [k, v.sort((a, b) => a - b)[v.length >> 1]])),
         hash: h.digest('hex'), node: process.version, arch: process.arch}));
