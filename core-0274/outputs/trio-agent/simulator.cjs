@@ -9,7 +9,7 @@ const points=c=>({A:11,'10':10,K:4,Q:3,J:2}[c.slice(0,-1)]||0);
 const sum=cs=>cs.reduce((n,c)=>n+points(c),0);
 const copy=x=>JSON.parse(JSON.stringify(x));
 // Mulberry32 mixes nearby seeds before emitting the first value. The former
-// LCG put the same card at the helmtom for many consecutive deal numbers.
+// LCG put the same card at the pilottom for many consecutive deal numbers.
 function random(seed){let n=seed>>>0;return ()=>{n=(n+0x6D2B79F5)>>>0;let t=n;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return ((t^(t>>>14))>>>0)/4294967296;};}
 function subsets(hand,n){const out=[];for(let mask=1;mask<1<<hand.length;mask++){const cards=hand.filter((_,i)=>mask&(1<<i));if(n===undefined||cards.length===n)out.push(cards);}return out;}
 function end(s,winner,reason){s.phase='finished';s.result={winner,reason,matchPoints:winner===null?0:s.value.agreed};if(winner!==null)s.value=V.finishRound(s.value,winner,reason==='trio'?'trio':'normal-win');}
@@ -95,9 +95,9 @@ function advance(s,kinds=['simple','random'],rng=Math.random){
  // Explicit prototype scheduling: offer an out-of-turn quintet before a
 // new lead; simultaneous competing quintets remain an unresolved rule.
  if(s.phase==='lead'&&!s.value.pending){
-  const helmh=s.hands.map(h=>classifyHand(h,s.trump)==='quintet');
-  if(helmh.every(Boolean)){const u=copy(s);u.phase='unresolved';u.issue='simultaneous-quintet';return u;}
-  if(helmh[1-player])player=1-player;
+  const piloth=s.hands.map(h=>classifyHand(h,s.trump)==='quintet');
+  if(piloth.every(Boolean)){const u=copy(s);u.phase='unresolved';u.issue='simultaneous-quintet';return u;}
+  if(piloth[1-player])player=1-player;
  }
  const obs=observation(s,player),available=legalActions(s,player);
  let action=choose(obs,available,kinds[player],rng),decision=null;
