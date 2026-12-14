@@ -11,6 +11,9 @@
 //    (the network about 0.2 a deal). With cards in the stock it keeps the non-trump suit it holds most of, from OPP_COLLECT_MIN cards,
 //    whatever is still unseen, as (a) above; when it leads with 4 cards of that suit it leads them all; it gives as (b) above.
 //    Rough calibration with the fast network on the two sides: 0.42 four-card leads and a quintet in 7.7 % of deals.
+//  - let (15.12.2026, step V): the journal of 04-14.12 shows the site's players take our single non-trump lead of 6..K 46 % of the
+//    time (267 leads) where the network would take 88 %. With cards in the stock, answering such a lead, this opponent plays without
+//    beating in 48 % of cases (the core's move among the answers that do not beat; all answers when none is left). Nothing else changes.
 // Two runs with the same seeds and the same opponent, one per version of the candidate, compare the versions against that opponent.
 // Records add per match: the opponent's beating answers, gives and decisions spent collecting, and for each side the deals in which
 // it held a quintet or a trio. Everything else as harbor-versus.cjs.
@@ -30,8 +33,8 @@ const path = require('node:path');
 
 const WARMUP_SEC = 60, CAL_WORLDS = 4;
 const OPP_STYLE = process.env.OPP_STYLE || 'net', CAND_GIVE = process.env.CAND_GIVE === '1', COLLECT_MIN = Number(process.env.OPP_COLLECT_MIN || 3);
-const GIVE_P = 0.38, GIVE_MAX_POINTS = 4, SUITS = ['S', 'H', 'D', 'C'];
-if (!['net', 'harbor', 'lead4'].includes(OPP_STYLE) || !(COLLECT_MIN >= 2 && COLLECT_MIN <= 4)) throw Error('OPP_STYLE net|harbor|lead4, OPP_COLLECT_MIN 2..4');
+const GIVE_P = 0.38, GIVE_MAX_POINTS = 4, SUITS = ['S', 'H', 'D', 'C'], LET_P = 0.48, CHEAP = new Set(['6', '7', '8', '9', 'J', 'Q', 'K']);
+if (!['net', 'harbor', 'lead4', 'let'].includes(OPP_STYLE) || !(COLLECT_MIN >= 2 && COLLECT_MIN <= 4)) throw Error('OPP_STYLE net|harbor|lead4|let, OPP_COLLECT_MIN 2..4');
 // Virtual clock of this thread: site milliseconds = thread CPU milliseconds x R (see the header).
 const realNow = Date.now.bind(Date);
 const CHROME_WORKER_WPS = 339;
@@ -89,7 +92,7 @@ function playScenario(cand, inc, base, s, beforeDeal) {
   const { classifyHand } = require(path.join(base, 'outputs/trio-agent/combinations.cjs'));
   const { cover } = require(path.join(base, 'outputs/trio-agent/quintet.cjs'));
   const checks = [{}, {}];
-  const opp = { style: OPP_STYLE, decisions: 0, collect: 0, beating: 0, gives: 0, quintet: [0, 0], trio: [0, 0], lead4: [0, 0], forced4: 0 }, giveRng = S.random(s.seed ^ 0x9e3779b9);
+  const opp = { style: OPP_STYLE, decisions: 0, collect: 0, beating: 0, gives: 0, quintet: [0, 0], trio: [0, 0], lead4: [0, 0], forced4: 0, let: 0 }, giveRng = S.random(s.seed ^ 0x9e3779b9);
   const ctl = player => player === s.seat ? cand : inc;
   let match = M.createMatch({ seed: s.seed, firstLeader: s.firstLeader, site: 'harbor', target: 11 });
   const rng = S.random(s.seed ^ (s.firstLeader + 71331));
@@ -124,7 +127,13 @@ function playScenario(cand, inc, base, s, beforeDeal) {
       const styled = C === inc && OPP_STYLE !== 'net' && !empty;
       if (C === inc && !empty) opp.decisions++;
       let forced = null;
-      if (styled) {
+      if (styled && OPP_STYLE === 'let') {
+        const lead = state.table?.cards;
+        if (lead?.length === 1 && !lead[0].endsWith(state.trump) && CHEAP.has(lead[0].slice(0, -1)) && giveRng() < LET_P) {
+          const kept = moves.filter(m => cover(lead, m.cards, state.trump) === null);
+          if (kept.length && kept.length < moves.length) { moves = kept; opp.let++; }
+        }
+      } else if (styled) {
         const suit = OPP_STYLE === 'lead4' ? keeping(state, player) : collecting(state, player), kept = suit ? moves.filter(m => !m.cards.some(c => c.endsWith(suit))) : moves;
         const four = OPP_STYLE === 'lead4' && suit && !state.table ? state.hands[player].filter(c => c.endsWith(suit)) : [];
         if (four.length >= 4) forced = moves.find(m => m.type === 'lead' && m.cards.length === four.length && four.every(c => m.cards.includes(c))) ?? null;
@@ -137,7 +146,7 @@ function playScenario(cand, inc, base, s, beforeDeal) {
       if (!empty && move.type === 'play') move = { ...move, type: cover(state.table.cards, move.cards, state.trump) !== null ? 'beat' : 'give' };
       if (C === inc && !empty && move.type === 'beat') {
         opp.beating++;
-        if (styled && state.table.cards.length === 1 && S.sum([...state.table.cards, ...move.cards]) <= GIVE_MAX_POINTS && giveRng() < GIVE_P) { move = { ...move, type: 'give' }; opp.gives++; }
+        if (styled && OPP_STYLE !== 'let' && state.table.cards.length === 1 && S.sum([...state.table.cards, ...move.cards]) <= GIVE_MAX_POINTS && giveRng() < GIVE_P) { move = { ...move, type: 'give' }; opp.gives++; }
       }
       if (trace.harbor) { const k = trace.harbor.which, c = checks[who][k] ||= { changed: 0, gives: 0 }; // per kind: count by status, then changes
         c[trace.harbor.status] = (c[trace.harbor.status] || 0) + 1; if (trace.harbor.changed) { c.changed++; if (move.type === 'give') c.gives++; } }

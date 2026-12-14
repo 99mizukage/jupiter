@@ -1,4 +1,4 @@
-# study/harbor-opponent.cjs: a version of the core against a fixed opponent (style net, harbor or lead4) by harbor rules.
+# study/harbor-opponent.cjs: a version of the core against a fixed opponent (style net, harbor, lead4 or let) by harbor rules.
 # cut into jobs that run at once. Results leave a job only sealed (tools/box.cjs); logs show counts and timings only.
 name: harbor-opponent
 on:
@@ -13,7 +13,7 @@ on:
       think: {description: 'think budgets cand,inc (ms)', default: '3000,3000'}
       scale: {description: 'parallel scales cand,inc', default: '2.5,2.5'}
       runner: {description: 'ubuntu-24.04 or ubuntu-24.04-arm', default: 'ubuntu-24.04-arm'}
-      style: {description: 'opponent style: net, harbor or lead4', default: 'harbor'}
+      style: {description: 'opponent style: net, harbor, lead4 or let', default: 'harbor'}
       give: {description: 'candidate with work/harbor-give.cjs: 1 or 0', default: '1'}
       collect: {description: 'opponent keeps a suit from this many cards (2..4)', default: '3'}
 permissions:
