@@ -4,6 +4,8 @@
 // whenever it beats the lead), at empty stock by harbor rules (the core's exact end with give and beat). The candidate side adds
 // work/harbor-give.cjs (chooseHarbor: giving a beating set and the stock-2 search by harbor rules); the incumbent does not. Records add
 // per side the counts of chooseHarbor checks (evaluated / changed by kind). Everything else as versus.cjs.
+// 14.12.2026 (step B of the opponent study): INC_GIVE=1 gives the incumbent work/harbor-give.cjs too, so the two sides play as the advisor;
+// records add per side the give answers played with cards in the stock (gives). Without INC_GIVE the bench is the one of 13.12.
 // Matches between two versions of the core (a port of the bench of 07.12.2026). Each group of 4 matches shares one seed:
 // the two first leaders x the two seats, so luck of the deal cancels within a group. Match to 11 points, raises and answers by
 // each side's own rules. Date.now in every worker thread is VIRTUAL: base + (this thread's CPU time) x R, R = (this thread's
@@ -50,6 +52,7 @@ function load(root, give) {
   return { base: B.chooseAction, chooseAction: give ? (m, o, l, t, opt) => G.chooseHarbor(pilot, m, o, l, t, opt) : B.chooseAction,
     adviseRaise: B.adviseRaise, chooseOfferResponse: B.chooseOfferResponse, proveOfferLoss: B.proveOfferLoss };
 }
+const INC_GIVE = process.env.INC_GIVE === '1';
 const CLOCK_F = 1; let PARALLEL_W = [1, 1]; // 0 = candidate, 1 = incumbent
 // Unchanged from the pilot except the beforeDeal hook (the clock re-calibration of change A), called before every deal.
 function playScenario(cand, inc, base, s, beforeDeal) {
@@ -57,7 +60,7 @@ function playScenario(cand, inc, base, s, beforeDeal) {
   const M = require('./match.cjs');
   const { classifyHand } = require(path.join(base, 'outputs/trio-agent/combinations.cjs'));
   const { cover } = require(path.join(base, 'outputs/trio-agent/quintet.cjs'));
-  const checks = [{}, {}];
+  const checks = [{}, {}], gives = [0, 0];
   const ctl = player => player === s.seat ? cand : inc;
   let match = M.createMatch({ seed: s.seed, firstLeader: s.firstLeader, site: 'harbor', target: 11 });
   const rng = S.random(s.seed ^ (s.firstLeader + 71331));
@@ -89,6 +92,7 @@ function playScenario(cand, inc, base, s, beforeDeal) {
       const trace = {};
       let move = (empty ? C.base : C.chooseAction)(C.model, view, moves, trace, { rolloutReviews: true });
       if (!empty && move.type === 'play') move = { ...move, type: cover(state.table.cards, move.cards, state.trump) !== null ? 'beat' : 'give' };
+      else if (!empty && move.type === 'give') gives[who]++;
       if (trace.harbor) { const k = trace.harbor.which, c = checks[who][k] ||= { changed: 0, gives: 0 }; // per kind: count by status, then changes
         c[trace.harbor.status] = (c[trace.harbor.status] || 0) + 1; if (trace.harbor.changed) { c.changed++; if (move.type === 'give') c.gives++; } }
       // Site time: the virtual clock; the play-out check of a lead or plain answer runs on 4 workers on the site (either side),
@@ -98,14 +102,14 @@ function playScenario(cand, inc, base, s, beforeDeal) {
       methods[who][trace.method ?? 'none'] = (methods[who][trace.method ?? 'none'] || 0) + 1;
       state = S.step({ ...state, events: [] }, { ...move, player });
     }
-    if (state.phase === 'unresolved') return { ...s, issue: state.issue, ms, methods, deals, checks };
+    if (state.phase === 'unresolved') return { ...s, issue: state.issue, ms, methods, deals, checks, gives };
     const w = state.result.winner;
     if (w === null) deals.drawn++; else if (w === s.seat) deals.won++; else deals.lost++;
     match = M.completeRound(match, state);
-    if (match.phase === 'finished') return { ...s, win: Number(match.winner === s.seat), score: match.scores[s.seat], opponentScore: match.scores[1 - s.seat], ms, methods, deals, checks };
+    if (match.phase === 'finished') return { ...s, win: Number(match.winner === s.seat), score: match.scores[s.seat], opponentScore: match.scores[1 - s.seat], ms, methods, deals, checks, gives };
     match = M.nextRound(match);
   }
-  return { ...s, issue: 'round-limit', ms, methods, deals, checks };
+  return { ...s, issue: 'round-limit', ms, methods, deals, checks, gives };
 }
 const FROZEN = {"simulator.cjs":"6176ad763b70d4efa97d2d4fa8ff58b9a905072336530c82907e393d4ac79383","round-value.cjs":"655fffd5d7e35f8bf9ecf40932af0687756c7af014380d95a4ddc3af241719c5"};
 function checkFrozen(root) {
@@ -118,7 +122,7 @@ const round4 = x => Math.round(x * 1e4) / 1e4;
 if (!isMainThread) {
   const { candRoot, incRoot, candModel, incModel, candThinkMs, incThinkMs, parallelScale } = workerData;
   PARALLEL_W = parallelScale;
-  const cand = { ...load(candRoot, true), model: JSON.parse(fs.readFileSync(candModel, 'utf8')) }, inc = { ...load(incRoot, false), model: JSON.parse(fs.readFileSync(incModel, 'utf8')) };
+  const cand = { ...load(candRoot, true), model: JSON.parse(fs.readFileSync(candModel, 'utf8')) }, inc = { ...load(incRoot, INC_GIVE), model: JSON.parse(fs.readFileSync(incModel, 'utf8')) };
   const CB = require(path.join(candRoot, 'work/arena-browser.cjs')), IB = require(path.join(incRoot, 'work/arena-browser.cjs'));
   if (CB === IB) throw Error('the two sides load the same module');
   CB.setThinkBudget(candThinkMs); CB.setParallelScale(parallelScale[0]);
@@ -168,7 +172,7 @@ if (!isMainThread) {
   function closeIfComplete(B) {
     if (B.closed || B.results.size < B.scenarios.length) return;
     const results = [...B.results.values()].sort((x, y) => order.get(key(x)) - order.get(key(y)));
-    fs.writeFileSync(B.file, JSON.stringify({ start, groupsTotal, from: B.from, to: B.to, workers, candThinkMs, incThinkMs, parallelScale,
+    fs.writeFileSync(B.file, JSON.stringify({ incGive: INC_GIVE, start, groupsTotal, from: B.from, to: B.to, workers, candThinkMs, incThinkMs, parallelScale,
       clock: 'thread-cpu-virtual-per-deal', queue: 'shared', wallSec: Math.round((realNow() - t0) / 1000), finishedAt: new Date().toISOString(), results }) + '\n');
     B.closed = true;
     console.log(JSON.stringify({ block: path.basename(B.file), matches: results.length }));

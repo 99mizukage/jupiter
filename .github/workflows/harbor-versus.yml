@@ -13,6 +13,7 @@ on:
       think: {description: 'think budgets cand,inc (ms)', default: '3000,3000'}
       scale: {description: 'parallel scales cand,inc', default: '2.5,2.5'}
       runner: {description: 'ubuntu-24.04 or ubuntu-24.04-arm', default: 'ubuntu-24.04-arm'}
+      incgive: {description: 'incumbent with work/harbor-give.cjs too (1 or 0)', default: '0'}
 permissions:
   contents: read
   actions: read
@@ -42,7 +43,7 @@ jobs:
         with: {node-version: '24.22.3'}
       - run: node check/fingerprint.cjs
       - name: play
-        env: {CAND_IN: '${{ inputs.cand }}', INC: '${{ inputs.inc }}', THINK: '${{ inputs.think }}', SCALE: '${{ inputs.scale }}', WORKERS: '${{ inputs.workers }}'}
+        env: {CAND_IN: '${{ inputs.cand }}', INC: '${{ inputs.inc }}', THINK: '${{ inputs.think }}', SCALE: '${{ inputs.scale }}', WORKERS: '${{ inputs.workers }}', INC_GIVE: '${{ inputs.incgive }}'}
         run: |
           CAND="${SIDE:-$CAND_IN}"; CAND_MODEL="${SIDE_MODEL:-$CAND/outputs/arena-qnet/qnet.folded.json}"
           # the same core on the two sides needs two copies: either side loads its own modules
