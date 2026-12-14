@@ -6,7 +6,11 @@
 //  - harbor: the opponent the site's players show in the journal of 09-14.12.2026 (step A of the opponent study): with cards in the stock
 //    (a) it keeps a suit it can still fill to five — 3+ cards of it in hand (OPP_COLLECT_MIN), the missing ones not seen yet and enough
 //    draws left — by leaving out every move that plays that suit while another move remains (a quintet, or a trio in trumps);
-//    (b) when its answer beats a lead of one card and the trick holds at most 4 points it gives it with probability 0.38 (15 of 40).
+//    (b) when its answer beats a lead of one card and the trick holds at most 4 points it gives it with probability 0.38 (15 of 40);
+//  - lead4 (14.12.2026 evening, step M4): an opponent seen in one match of the journal led four cards of one suit 7 times in 11 deals
+//    (the network about 0.2 a deal). With cards in the stock it keeps the non-trump suit it holds most of, from OPP_COLLECT_MIN cards,
+//    whatever is still unseen, as (a) above; when it leads with 4 cards of that suit it leads them all; it gives as (b) above.
+//    Rough calibration with the fast network on the two sides: 0.42 four-card leads and a quintet in 7.7 % of deals.
 // Two runs with the same seeds and the same opponent, one per version of the candidate, compare the versions against that opponent.
 // Records add per match: the opponent's beating answers, gives and decisions spent collecting, and for each side the deals in which
 // it held a quintet or a trio. Everything else as harbor-versus.cjs.
@@ -27,7 +31,7 @@ const path = require('node:path');
 const WARMUP_SEC = 60, CAL_WORLDS = 4;
 const OPP_STYLE = process.env.OPP_STYLE || 'net', CAND_GIVE = process.env.CAND_GIVE === '1', COLLECT_MIN = Number(process.env.OPP_COLLECT_MIN || 3);
 const GIVE_P = 0.38, GIVE_MAX_POINTS = 4, SUITS = ['S', 'H', 'D', 'C'];
-if (!['net', 'harbor'].includes(OPP_STYLE) || !(COLLECT_MIN >= 2 && COLLECT_MIN <= 4)) throw Error('OPP_STYLE net|harbor, OPP_COLLECT_MIN 2..4');
+if (!['net', 'harbor', 'lead4'].includes(OPP_STYLE) || !(COLLECT_MIN >= 2 && COLLECT_MIN <= 4)) throw Error('OPP_STYLE net|harbor|lead4, OPP_COLLECT_MIN 2..4');
 // Virtual clock of this thread: site milliseconds = thread CPU milliseconds x R (see the header).
 const realNow = Date.now.bind(Date);
 const CHROME_WORKER_WPS = 339;
@@ -72,13 +76,20 @@ function collecting(state, player) {
   }
   return best?.suit ?? null;
 }
+// lead4: the non-trump suit it holds most of, from COLLECT_MIN cards (no check that five can still come). null: nothing to keep.
+function keeping(state, player) {
+  const hand = state.hands[player], count = suit => hand.filter(c => c.endsWith(suit)).length;
+  let best = null;
+  for (const suit of SUITS) if (suit !== state.trump && count(suit) >= COLLECT_MIN && count(suit) < 5 && (!best || count(suit) > count(best))) best = suit;
+  return best;
+}
 function playScenario(cand, inc, base, s, beforeDeal) {
   const S = require(path.join(base, 'outputs/trio-agent/simulator.cjs'));
   const M = require('./match.cjs');
   const { classifyHand } = require(path.join(base, 'outputs/trio-agent/combinations.cjs'));
   const { cover } = require(path.join(base, 'outputs/trio-agent/quintet.cjs'));
   const checks = [{}, {}];
-  const opp = { style: OPP_STYLE, decisions: 0, collect: 0, beating: 0, gives: 0, quintet: [0, 0], trio: [0, 0] }, giveRng = S.random(s.seed ^ 0x9e3779b9);
+  const opp = { style: OPP_STYLE, decisions: 0, collect: 0, beating: 0, gives: 0, quintet: [0, 0], trio: [0, 0], lead4: [0, 0], forced4: 0 }, giveRng = S.random(s.seed ^ 0x9e3779b9);
   const ctl = player => player === s.seat ? cand : inc;
   let match = M.createMatch({ seed: s.seed, firstLeader: s.firstLeader, site: 'harbor', target: 11 });
   const rng = S.random(s.seed ^ (s.firstLeader + 71331));
@@ -110,14 +121,19 @@ function playScenario(cand, inc, base, s, beforeDeal) {
       // With cards in the stock the core sees arena moves: every set once as 'play' (give lists every set, beat only beating ones).
       let moves = empty ? legal.filter(a => a.cards).map(a => ({ ...a, player: 0 }))
         : legal.filter(a => a.cards && a.type !== 'beat').map(a => ({ ...a, type: a.type === 'give' ? 'play' : a.type, player: 0 }));
-      const styled = C === inc && OPP_STYLE === 'harbor' && !empty;
+      const styled = C === inc && OPP_STYLE !== 'net' && !empty;
       if (C === inc && !empty) opp.decisions++;
+      let forced = null;
       if (styled) {
-        const suit = collecting(state, player), kept = suit ? moves.filter(m => !m.cards.some(c => c.endsWith(suit))) : moves;
-        if (kept.length && kept.length < moves.length) { moves = kept; opp.collect++; }
+        const suit = OPP_STYLE === 'lead4' ? keeping(state, player) : collecting(state, player), kept = suit ? moves.filter(m => !m.cards.some(c => c.endsWith(suit))) : moves;
+        const four = OPP_STYLE === 'lead4' && suit && !state.table ? state.hands[player].filter(c => c.endsWith(suit)) : [];
+        if (four.length >= 4) forced = moves.find(m => m.type === 'lead' && m.cards.length === four.length && four.every(c => m.cards.includes(c))) ?? null;
+        if (forced) opp.forced4++;
+        else if (kept.length && kept.length < moves.length) { moves = kept; opp.collect++; }
       }
       const trace = {};
-      let move = (empty ? C.base : C.chooseAction)(C.model, view, moves, trace, { rolloutReviews: true });
+      let move = forced ?? (empty ? C.base : C.chooseAction)(C.model, view, moves, trace, { rolloutReviews: true });
+      if (move.type === 'lead' && move.cards.length >= 4) opp.lead4[who]++;
       if (!empty && move.type === 'play') move = { ...move, type: cover(state.table.cards, move.cards, state.trump) !== null ? 'beat' : 'give' };
       if (C === inc && !empty && move.type === 'beat') {
         opp.beating++;
@@ -238,4 +254,4 @@ if (!isMainThread) {
   }).catch(e => { console.error(e); process.exit(1); });
 }
 
-module.exports = { collecting };
+module.exports = { collecting, keeping };
