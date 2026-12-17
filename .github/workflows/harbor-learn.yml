@@ -14,6 +14,9 @@ on:
       monitor: {description: 'monitor seeds (each dealt twice, the learner in either seat)', default: '10000'}
       eps: {description: 'share of random moves in self-play', default: '0.05'}
       lr: {description: 'learner rate', default: '0.0002'}
+      halve: {description: 'generations after which the learner rate halves (comma list, empty: never)', default: ''}
+      init: {description: 'start model in the repository (empty: the core network with beat and give copied from play)', default: ''}
+      mix: {description: 'shares of learning deals against the player with the journal habits: by the core network, by the learner network', default: '0,0'}
       runner: {description: 'ubuntu-24.04 or ubuntu-24.04-arm', default: 'ubuntu-24.04'}
 permissions:
   contents: read
@@ -35,23 +38,26 @@ jobs:
       - run: pip install --quiet numpy torch --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
       - run: node check/fingerprint.cjs
       - name: train
-        env: {LINE: '${{ matrix.line }}', GENS: '${{ inputs.gens }}', SEEDS: '${{ inputs.seeds }}', SAMPLES: '${{ inputs.samples }}', WINDOW: '${{ inputs.window }}', MON: '${{ inputs.monitor }}', EPS: '${{ inputs.eps }}', LR: '${{ inputs.lr }}'}
+        env: {LINE: '${{ matrix.line }}', GENS: '${{ inputs.gens }}', SEEDS: '${{ inputs.seeds }}', SAMPLES: '${{ inputs.samples }}', WINDOW: '${{ inputs.window }}', MON: '${{ inputs.monitor }}', EPS: '${{ inputs.eps }}', LR: '${{ inputs.lr }}', HALVE: '${{ inputs.halve }}', INIT: '${{ inputs.init }}', MIX: '${{ inputs.mix }}'}
         run: |
           set -eo pipefail
           T0=$(date +%s)
           mkdir -p run/models run/data run/ckpt run/check
           python -c "import torch, numpy; print('torch', torch.__version__, 'numpy', numpy.__version__)"
-          node study/harbor-learn.cjs init core-harbor-077/outputs/arena-qnet/qnet.folded.json run/models/H0.json
-          node study/harbor-learn.cjs eval run/models/H0.json --from 1900000001 --seeds "$MON" --threads 4 | sed "s/^/{\"gen\":0,\"line\":$LINE,\"eval\":/; s/$/}/" | tee -a run/monitor.jsonl
+          if [ -n "$INIT" ]; then cp "$INIT" run/models/H0.json; else node study/harbor-learn.cjs init core-harbor-077/outputs/arena-qnet/qnet.folded.json run/models/H0.json; fi
+          monitor() { for v in net journal; do node study/harbor-learn.cjs eval "run/models/H$1.json" --from 1900000001 --seeds "$MON" --threads 4 --versus $v \
+            | sed "s/^/{\"gen\":$1,\"line\":$LINE,\"versus\":\"$v\",\"eval\":/; s/$/}/" | tee -a run/monitor.jsonl; done; }
+          monitor 0
           for g in $(seq 1 "$GENS"); do
             if [ $(( $(date +%s) - T0 )) -gt 18000 ]; then echo "time limit: stop before generation $g"; break; fi
-            node study/harbor-learn.cjs gen "run/models/H$((g-1)).json" "run/data/g$g.bin" --from $((1000000001 + LINE*100000000 + (g-1)*1000000)) --seeds "$SEEDS" --threads 4 --eps "$EPS"
+            node study/harbor-learn.cjs gen "run/models/H$((g-1)).json" "run/data/g$g.bin" --from $((1000000001 + LINE*100000000 + (g-1)*200000)) --seeds "$SEEDS" --threads 4 --eps "$EPS" --mix "$MIX"
+            rate=$(node -e "const h=(process.argv[2]||'').split(',').filter(Boolean).map(Number);console.log(process.argv[1]/2**h.filter(x=>$g>x).length)" "$LR" "$HALVE")
             files=$(ls run/data/g*.bin | sort -V | tail -n "$WINDOW" | paste -sd,)
             ck=""; if [ -f "run/ckpt/$((g-1)).pt" ]; then ck="--ckpt-in run/ckpt/$((g-1)).pt"; fi
-            python study/learner.py --init "run/models/H$((g-1)).json" --out "run/models/H$g.json" --data "$files" --samples "$SAMPLES" --lr "$LR" $ck \
+            python study/learner.py --init "run/models/H$((g-1)).json" --out "run/models/H$g.json" --data "$files" --samples "$SAMPLES" --lr "$rate" $ck \
               --ckpt-out "run/ckpt/$g.pt" --check-out "run/check/$g.json" --threads 4 --seed $((LINE*1000 + g))
             node study/harbor-learn.cjs check "run/models/H$g.json" "run/data/g$g.bin" "run/check/$g.json"
-            node study/harbor-learn.cjs eval "run/models/H$g.json" --from 1900000001 --seeds "$MON" --threads 4 | sed "s/^/{\"gen\":$g,\"line\":$LINE,\"eval\":/; s/$/}/" | tee -a run/monitor.jsonl
+            monitor "$g"
             rm -f "run/ckpt/$((g-1)).pt"
             ls run/data/g*.bin | sort -V | head -n -"$WINDOW" | xargs -r rm -f
           done
@@ -59,7 +65,10 @@ jobs:
         if: always()
         env: {DATA_KEY: '${{ secrets.DATA_KEY }}'}
         run: |
-          mkdir -p run/models && tar cf models.tar -C run models
+          mkdir -p run/models
+          # only the best model of each monitor and the last one leave the job
+          node -e "const fs=require('fs');const r=fs.existsSync('run/monitor.jsonl')?fs.readFileSync('run/monitor.jsonl','utf8').trim().split('\n').map(x=>JSON.parse(x)):[];const keep=new Set([Math.max(0,...r.map(x=>x.gen))]);for(const v of ['net','journal']){const a=r.filter(x=>x.versus===v);if(a.length)keep.add(a.reduce((b,x)=>x.eval.value>b.eval.value?x:b).gen)}for(const f of fs.readdirSync('run/models'))if(!keep.has(Number(f.slice(1,-5))))fs.rmSync('run/models/'+f);console.log('kept',[...keep].join(','))"
+          tar cf models.tar -C run models
           node tools/box.cjs seal models.tar models-${{ matrix.line }}.sealed
           cp run/monitor.jsonl monitor-${{ matrix.line }}.jsonl || true
       - uses: actions/upload-artifact@v4
