@@ -55,7 +55,10 @@ function referenceMove(net, state, player, legal = referenceLegal(state, player)
   return legal[best];
 }
 // The player with the journal's habits. own: it moves by the learner's network (every harbor move), else by the reference.
-const LET_P = 0.48, CHEAP = new Set(['6', '7', '8', '9', 'J', 'Q', 'K']), SUITS = ['S', 'H', 'D', 'C'];
+// 19.12.2026 (point 6): HABIT_LET sets the let share (default 0.48 as before), HABIT_KEEP=0 drops the kept 4-card suit (default kept).
+// The bench calibration of 19.12 (let 0.36, no kept suit) matches the journal 0.7.1+ better: people take half of our cheap single leads, and
+// a bench opponent without a kept suit already lays a quintet as often as they do.
+const LET_P = Number(process.env.HABIT_LET || 0.48), KEEP = process.env.HABIT_KEEP !== '0', CHEAP = new Set(['6', '7', '8', '9', 'J', 'Q', 'K']), SUITS = ['S', 'H', 'D', 'C'];
 function keptSuit(state, player) { // as the bench opponent (study/harbor-opponent.cjs collecting, 4 cards)
   const hand = state.hands[player], seen = [...hand, ...state.taken.flat(), ...(state.table?.cards ?? [])], draws = Math.floor(state.stock.length / 2);
   return SUITS.find(suit => { const k = hand.filter(c => c.endsWith(suit)).length;
@@ -67,7 +70,7 @@ function journalMove(net, state, player, rng, own) {
   if (state.stock.length) {
     const lead = state.table?.cards;
     if (lead?.length === 1 && !lead[0].endsWith(state.trump) && CHEAP.has(lead[0].slice(0, -1)) && rng() < LET_P) narrow(a => a.type === 'give');
-    const suit = keptSuit(state, player);
+    const suit = KEEP ? keptSuit(state, player) : null;
     if (suit) narrow(a => !a.cards.some(c => c.endsWith(suit)));
   }
   if (!own) return referenceMove(net, state, player, legal);

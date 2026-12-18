@@ -18,6 +18,9 @@ on:
       init: {description: 'start model in the repository (empty: the core network with beat and give copied from play)', default: ''}
       mix: {description: 'shares of learning deals against the player with the journal habits: by the core network, by the learner network', default: '0,0'}
       runner: {description: 'ubuntu-24.04 or ubuntu-24.04-arm', default: 'ubuntu-24.04'}
+      reference: {description: 'reference network of the monitor and of the habit player (empty: the core network)', default: ''}
+      habitlet: {description: 'habit player: share of cheap single leads let go', default: '0.48'}
+      habitkeep: {description: 'habit player keeps a 4-card suit: 1 or 0', default: '1'}
 permissions:
   contents: read
   actions: read
@@ -38,19 +41,19 @@ jobs:
       - run: pip install --quiet numpy torch --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
       - run: node check/fingerprint.cjs
       - name: train
-        env: {LINE: '${{ matrix.line }}', GENS: '${{ inputs.gens }}', SEEDS: '${{ inputs.seeds }}', SAMPLES: '${{ inputs.samples }}', WINDOW: '${{ inputs.window }}', MON: '${{ inputs.monitor }}', EPS: '${{ inputs.eps }}', LR: '${{ inputs.lr }}', HALVE: '${{ inputs.halve }}', INIT: '${{ inputs.init }}', MIX: '${{ inputs.mix }}'}
+        env: {LINE: '${{ matrix.line }}', GENS: '${{ inputs.gens }}', SEEDS: '${{ inputs.seeds }}', SAMPLES: '${{ inputs.samples }}', WINDOW: '${{ inputs.window }}', MON: '${{ inputs.monitor }}', EPS: '${{ inputs.eps }}', LR: '${{ inputs.lr }}', HALVE: '${{ inputs.halve }}', INIT: '${{ inputs.init }}', MIX: '${{ inputs.mix }}', REF: '${{ inputs.reference }}', HABIT_LET: '${{ inputs.habitlet }}', HABIT_KEEP: '${{ inputs.habitkeep }}'}
         run: |
           set -eo pipefail
           T0=$(date +%s)
           mkdir -p run/models run/data run/ckpt run/check
           python -c "import torch, numpy; print('torch', torch.__version__, 'numpy', numpy.__version__)"
           if [ -n "$INIT" ]; then cp "$INIT" run/models/H0.json; else node study/harbor-learn.cjs init core-harbor-077/outputs/arena-qnet/qnet.folded.json run/models/H0.json; fi
-          monitor() { for v in net journal; do node study/harbor-learn.cjs eval "run/models/H$1.json" --from 1900000001 --seeds "$MON" --threads 4 --versus $v \
+          monitor() { for v in net journal; do node study/harbor-learn.cjs eval "run/models/H$1.json" --from 1900000001 --seeds "$MON" --threads 4 --versus $v ${REF:+--reference "$REF"} \
             | sed "s/^/{\"gen\":$1,\"line\":$LINE,\"versus\":\"$v\",\"eval\":/; s/$/}/" | tee -a run/monitor.jsonl; done; }
           monitor 0
           for g in $(seq 1 "$GENS"); do
             if [ $(( $(date +%s) - T0 )) -gt 18000 ]; then echo "time limit: stop before generation $g"; break; fi
-            node study/harbor-learn.cjs gen "run/models/H$((g-1)).json" "run/data/g$g.bin" --from $((1000000001 + LINE*100000000 + (g-1)*200000)) --seeds "$SEEDS" --threads 4 --eps "$EPS" --mix "$MIX"
+            node study/harbor-learn.cjs gen "run/models/H$((g-1)).json" "run/data/g$g.bin" --from $((1000000001 + LINE*100000000 + (g-1)*200000)) --seeds "$SEEDS" --threads 4 --eps "$EPS" --mix "$MIX" ${REF:+--reference "$REF"}
             rate=$(node -e "const h=(process.argv[2]||'').split(',').filter(Boolean).map(Number);console.log(process.argv[1]/2**h.filter(x=>$g>x).length)" "$LR" "$HALVE")
             files=$(ls run/data/g*.bin | sort -V | tail -n "$WINDOW" | paste -sd,)
             ck=""; if [ -f "run/ckpt/$((g-1)).pt" ]; then ck="--ckpt-in run/ckpt/$((g-1)).pt"; fi
