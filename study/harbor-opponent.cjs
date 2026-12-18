@@ -36,6 +36,50 @@ const OPP_STYLE = process.env.OPP_STYLE || 'net', CAND_GIVE = process.env.CAND_G
 // 18.12.2026: OPP_LET_P sets the let style's share (default 0.48, the value of step V and of every run before this date).
 const GIVE_P = 0.38, GIVE_MAX_POINTS = 4, SUITS = ['S', 'H', 'D', 'C'], LET_P = Number(process.env.OPP_LET_P || 0.48), CHEAP = new Set(['6', '7', '8', '9', 'J', 'Q', 'K']);
 if (!['net', 'harbor', 'lead4', 'let'].includes(OPP_STYLE) || !(COLLECT_MIN >= 2 && COLLECT_MIN <= 4) || !(LET_P >= 0 && LET_P <= 1)) throw Error('OPP_STYLE net|harbor|lead4|let, OPP_COLLECT_MIN 2..4, OPP_LET_P 0..1');
+// 18.12.2026, point 3b: RAISES=site — raises as the site's players and the advisor make them (default core: as every run before).
+//  - The opponent, when the core does not raise, at agreed 1, stock >= 2 and five cards: raises with 1 / (1 + exp(-6 (v - t))), v = his
+//    best move by the harbor network of RAISE_NET_CORE on his own cards, t 0.94 before his lead and 0.82 after ours (+ RAISE_SHIFT); fitted
+//    on the advisor journal (his turns, 0.7.1+, 18.12). He accepts the candidate's x2 by chance with probability 0.5 (journal: 25 of 50).
+//  - The candidate, as the advisor 0.7.2+: x2 by chance from 80 % (90 % at its 8+ match points) on the win chance of its chosen move,
+//    when the core does not raise for an unproven outcome; answers every raise of his by the core's offer decision on the real position,
+//    then the calibrated chance against the advisor's acceptLimit (match to 11), and accepts when a refusal loses the match.
+const RAISES = process.env.RAISES || 'core', RAISE_SHIFT = Number(process.env.RAISE_SHIFT || 0), RAISE_T = { empty: 0.94 + RAISE_SHIFT, lead: 0.82 + RAISE_SHIFT };
+if (!['core', 'site'].includes(RAISES) || !(Math.abs(RAISE_SHIFT) <= 0.5)) throw Error('RAISES core|site, RAISE_SHIFT -0.5..0.5');
+let raiseNet = null;
+function siteValue(state, player) {
+  if (!raiseNet) {
+    const root = path.resolve(process.env.RAISE_NET_CORE || 'core-harbor-cn'), N = require(path.join(root, 'work/neural-policy.cjs'));
+    raiseNet = { N, P: require(path.join(root, 'work/arena-playout.cjs')), S: require(path.join(root, 'outputs/trio-agent/simulator.cjs')),
+      net: N.compile(JSON.parse(fs.readFileSync(path.join(root, 'outputs/arena-qnet/harbor-net.json'), 'utf8'))) };
+  }
+  const { N, P, S, net } = raiseNet, view = P.playoutView(state, player);
+  const legal = S.legalActions({ ...state, site: 'harbor' }, player).filter(a => a.cards && a.type !== 'quintet');
+  return Math.max(...legal.map(a => net.predict(N.fastFeatures(view, { ...a, player: 0 }))));
+}
+// Copy of the advisor's acceptLimit (its raise file, 0.7.1+) for a match to 11: equal players, one point a deal.
+const matchChances = new Map();
+function matchChance(a, b) {
+  if (a <= 0 || b <= 0) return a <= 0 ? 1 : 0;
+  const key = a + '/' + b;
+  if (!matchChances.has(key)) matchChances.set(key, (matchChance(a - 1, b) + matchChance(a, b - 1)) / 2);
+  return matchChances.get(key);
+}
+function acceptLimit(score, agreed, offered) {
+  const [a, b] = score.map(points => 11 - points), refused = matchChance(a, b - agreed), lost = matchChance(a, b - offered), won = matchChance(a - offered, b);
+  return (refused - lost) / (won - lost) * (a > offered ? 0.8 : 1);
+}
+// The candidate's answer to a pending raise of the opponent, as the advisor's answerRaise (his turn: no observation, the table snapshot).
+function siteAnswer(R, state, reply, player, matchScore) {
+  const offered = state.value.pending.value, agreed = state.value.agreed, trace = {};
+  const raw = { trump: state.trump, matchScore, openTrump: state.stock.length ? { image: '/' + state.openTrump.toLowerCase() + '.png' } : null };
+  const cards = { valid: true, stock: state.stock.length, hand: state.hands[reply].map(code => ({ code })), opponentCount: state.hands[player].length,
+    table: (state.table?.cards ?? []).map(code => ({ code, owner: state.table.player === reply ? 'player' : 'opponent' })), taken: [state.taken[reply], state.taken[player]] };
+  let { action } = R.decideOffer(raw, cards, null, offered, ['accept', 'refuse'], trace, 99999, null);
+  const chance = trace.offerRisk?.calibrated ? trace.offerRisk.estimate.calibratedChance : null;
+  if (chance !== null) action = chance < acceptLimit(matchScore, agreed, offered) ? 'refuse' : 'accept';
+  if (action !== 'refuse' || matchScore[1] + agreed >= 11) return 'accept';
+  return 'refuse';
+}
 // Virtual clock of this thread: site milliseconds = thread CPU milliseconds x R (see the header).
 const realNow = Date.now.bind(Date);
 const CHROME_WORKER_WPS = 339;
@@ -65,7 +109,7 @@ function load(root, give) {
   const B = require(path.join(root, 'work/arena-browser.cjs')), G = require(path.join(root, 'work/harbor-give.cjs'));
   const pilot = { choose: B.chooseAction, playoutPolicy: B.playoutPolicy };
   return { base: B.chooseAction, chooseAction: give ? (m, o, l, t, opt) => G.chooseHarbor(pilot, m, o, l, t, opt) : B.chooseAction,
-    adviseRaise: B.adviseRaise, chooseOfferResponse: B.chooseOfferResponse, proveOfferLoss: B.proveOfferLoss };
+    adviseRaise: B.adviseRaise, chooseOfferResponse: B.chooseOfferResponse, proveOfferLoss: B.proveOfferLoss, decideOffer: B.decideOfferFromSnapshot, chanceRaise: B.chanceRaise };
 }
 const CLOCK_F = 1; let PARALLEL_W = [1, 1]; // 0 = candidate, 1 = incumbent
 // Unchanged from the pilot except the beforeDeal hook (the clock re-calibration of change A), called before every deal.
@@ -97,7 +141,8 @@ function playScenario(cand, inc, base, s, beforeDeal) {
   // the journal (one non-trump 6..K, one non-trump 10/A, 2..4 cards of one suit); lead4s = the opponent's leads of 4+ cards at stock >= 2;
   // raises / refused = per side (0 candidate, 1 opponent) offers made and offers refused.
   const opp = { style: OPP_STYLE, letP: LET_P, decisions: 0, collect: 0, beating: 0, gives: 0, quintet: [0, 0], trio: [0, 0], lead4: [0, 0], forced4: 0, let: 0,
-    take: { cheap: [0, 0], high: [0, 0], multi: [0, 0] }, lead4s: 0, raises: [0, 0], refused: [0, 0] }, giveRng = S.random(s.seed ^ 0x9e3779b9);
+    take: { cheap: [0, 0], high: [0, 0], multi: [0, 0] }, lead4s: 0, raises: [0, 0], refused: [0, 0], raisesMode: RAISES, site: [0, 0] }, giveRng = S.random(s.seed ^ 0x9e3779b9);
+  const raiseRng = S.random(s.seed ^ 0x5eed5ca1); // RAISES=site only: his raise and his answer draws (the streams above stay as they were)
   const leadKind = (cards, trump) => cards.length === 1 ? (cards[0].endsWith(trump) ? null : CHEAP.has(cards[0].slice(0, -1)) ? 'cheap' : 'high')
     : cards.length <= 4 && cards.every(c => c.slice(-1) === cards[0].slice(-1)) ? 'multi' : null;
   const ctl = player => player === s.seat ? cand : inc;
@@ -116,14 +161,24 @@ function playScenario(cand, inc, base, s, beforeDeal) {
       if (state.hands.some(h => classifyHand(h, state.trump) === 'quintet')) { state = S.advance({ ...state, events: [] }, undefined, rng); continue; }
       const observation = S.observation(state, player), legal = S.legalActions(state, player);
       const t = Date.now();
-      if (legal.some(a => a.type === 'raise') && C.adviseRaise(observation, state.value, ['raise'], undefined).action === 'raise') {
+      const canRaise = legal.some(a => a.type === 'raise'), site = RAISES === 'site', matchScore = [match.scores[player], match.scores[1 - player]];
+      const coreRaise = canRaise ? C.adviseRaise(site ? { ...observation, matchScore } : observation, state.value, ['raise'], undefined) : null;
+      let raiseBy = coreRaise?.action === 'raise' ? 'core' : null;
+      if (!raiseBy && site && C === inc && canRaise && state.value.agreed === 1 && !state.value.pending && state.stock.length >= 2 && state.hands[player].length === 5 &&
+          !classifyHand(state.hands[player], state.trump) && raiseRng() < 1 / (1 + Math.exp(-6 * (siteValue(state, player) - RAISE_T[state.table ? 'lead' : 'empty']))))
+        raiseBy = 'site';
+      if (raiseBy) {
         state = S.step({ ...state, events: [] }, { type: 'raise', player });
         const reply = 1 - player, R = ctl(reply);
-        const verdict = R.chooseOfferResponse(null, state.value.pending.value, ['accept', 'refuse'], {}, [state.scores[reply], state.scores[player]]);
-        const refusal = verdict.action === 'refuse' || R.proveOfferLoss({ trump: state.trump }, { valid: true, stock: state.stock.length, hand: state.hands[reply].map(code => ({ code })),
-          table: [], taken: [state.taken[reply], state.taken[player]], opponentCount: state.hands[player].length }, {});
+        let refusal;
+        if (site && R === cand) refusal = siteAnswer(R, state, reply, player, [match.scores[reply], match.scores[player]]) === 'refuse';
+        else {
+          const verdict = R.chooseOfferResponse(null, state.value.pending.value, ['accept', 'refuse'], {}, [state.scores[reply], state.scores[player]]);
+          refusal = verdict.action === 'refuse' || R.proveOfferLoss({ trump: state.trump }, { valid: true, stock: state.stock.length, hand: state.hands[reply].map(code => ({ code })),
+            table: [], taken: [state.taken[reply], state.taken[player]], opponentCount: state.hands[player].length }, {});
+        }
         state = S.step(state, { type: refusal ? 'refuse' : 'accept', player: reply });
-        opp.raises[who]++; if (refusal) opp.refused[1 - who]++;
+        opp.raises[who]++; if (refusal) opp.refused[1 - who]++; if (raiseBy === 'site') opp.site[1]++;
         ms[who].push(Math.round((Date.now() - t) / CLOCK_F));
         continue;
       }
@@ -156,6 +211,14 @@ function playScenario(cand, inc, base, s, beforeDeal) {
       if (C === inc && !empty && move.type === 'beat') {
         opp.beating++;
         if (styled && OPP_STYLE !== 'let' && state.table.cards.length === 1 && S.sum([...state.table.cards, ...move.cards]) <= GIVE_MAX_POINTS && giveRng() < GIVE_P) { move = { ...move, type: 'give' }; opp.gives++; }
+      }
+      // RAISES=site: the candidate's x2 by chance on the chosen move, before playing it (as the advisor); he accepts with probability 0.5.
+      if (site && who === 0 && coreRaise?.reason === 'outcome-unproven' && state.value.agreed === 1 && !state.value.pending && state.stock.length >= 2 &&
+          C.chanceRaise(trace.winChance, matchScore)?.action === 'raise') {
+        const refusal = raiseRng() >= 0.5;
+        state = S.step(S.step({ ...state, events: [] }, { type: 'raise', player }), { type: refusal ? 'refuse' : 'accept', player: 1 - player });
+        opp.raises[0]++; opp.site[0]++;
+        if (refusal) { opp.refused[1]++; ms[who].push(Math.round((Date.now() - t) / CLOCK_F)); pend = null; continue; }
       }
       if (who === 1 && pend && state.table) { opp.take[pend][0]++; opp.take[pend][1] += move.type === 'beat'; }
       pend = who === 0 && move.type === 'lead' && state.stock.length >= 2 ? leadKind(move.cards, state.trump) : null;
@@ -275,4 +338,4 @@ if (!isMainThread) {
   }).catch(e => { console.error(e); process.exit(1); });
 }
 
-module.exports = { collecting, keeping };
+module.exports = { collecting, keeping, siteValue, siteAnswer, acceptLimit };
