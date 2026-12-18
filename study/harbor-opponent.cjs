@@ -222,7 +222,9 @@ function playScenario(cand, inc, base, s, beforeDeal) {
         const refusal = raiseRng() >= 0.5;
         state = S.step(S.step({ ...state, events: [] }, { type: 'raise', player }), { type: refusal ? 'refuse' : 'accept', player: 1 - player });
         opp.raises[0]++; opp.site[0]++;
-        if (refusal) { opp.refused[1]++; ms[who].push(Math.round((Date.now() - t) / CLOCK_F)); pend = null; continue; }
+        // 19.12.2026: site time as for any move (the play-out check counts 1 / W); 438baa7-f35abde recorded the raw virtual time here.
+        if (refusal) { opp.refused[1]++; const checkMs = (trace.leadPlayouts || trace.answerPlayouts)?.elapsedMs;
+          ms[who].push(Math.round((Date.now() - t) / CLOCK_F - (Number.isFinite(checkMs) ? checkMs * (1 - 1 / PARALLEL_W[who]) : 0))); pend = null; continue; }
       }
       if (who === 1 && pend && state.table) { opp.take[pend][0]++; opp.take[pend][1] += move.type === 'beat'; }
       pend = who === 0 && move.type === 'lead' && state.stock.length >= 2 ? leadKind(move.cards, state.trump) : null;
