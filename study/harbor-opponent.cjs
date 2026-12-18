@@ -43,6 +43,10 @@ if (!['net', 'harbor', 'lead4', 'let'].includes(OPP_STYLE) || !(COLLECT_MIN >= 2
 //  - The candidate, as the advisor 0.7.2+: x2 by chance from 80 % (90 % at its 8+ match points) on the win chance of its chosen move,
 //    when the core does not raise for an unproven outcome; answers every raise of his by the core's offer decision on the real position,
 //    then the calibrated chance against the advisor's acceptLimit (match to 11), and accepts when a refusal loses the match.
+// 19.12.2026, point 5b: CAND_EXTEND_MS (input extend) — the candidate core's setThinkExtension (extra time for its play-out check of
+// leads and plain answers only, stopping as soon as the decision can no longer change); 0 = not called (every run before).
+const CAND_EXTEND_MS = Number(process.env.CAND_EXTEND_MS || 0);
+if (!(CAND_EXTEND_MS >= 0 && CAND_EXTEND_MS <= 20000)) throw Error('CAND_EXTEND_MS 0..20000');
 const RAISES = process.env.RAISES || 'core', RAISE_SHIFT = Number(process.env.RAISE_SHIFT || 0), RAISE_T = { empty: 0.94 + RAISE_SHIFT, lead: 0.82 + RAISE_SHIFT };
 if (!['core', 'site'].includes(RAISES) || !(Math.abs(RAISE_SHIFT) <= 0.5)) throw Error('RAISES core|site, RAISE_SHIFT -0.5..0.5');
 let raiseNet = null;
@@ -258,6 +262,7 @@ if (!isMainThread) {
   const CB = require(path.join(candRoot, 'work/arena-browser.cjs')), IB = require(path.join(incRoot, 'work/arena-browser.cjs'));
   if (CB === IB) throw Error('the two sides load the same module');
   CB.setThinkBudget(candThinkMs); CB.setParallelScale(parallelScale[0]);
+  if (CAND_EXTEND_MS > 0) { if (typeof CB.setThinkExtension !== 'function') throw Error('the candidate core has no setThinkExtension'); CB.setThinkExtension(CAND_EXTEND_MS); }
   IB.setThinkBudget(incThinkMs); IB.setParallelScale(parallelScale[1]);
   installClock();
   // (A) warm-up: JIT and a processor at its sustained speed before the first measured R.
@@ -304,7 +309,7 @@ if (!isMainThread) {
   function closeIfComplete(B) {
     if (B.closed || B.results.size < B.scenarios.length) return;
     const results = [...B.results.values()].sort((x, y) => order.get(key(x)) - order.get(key(y)));
-    fs.writeFileSync(B.file, JSON.stringify({ oppStyle: OPP_STYLE, candGive: CAND_GIVE, collectMin: COLLECT_MIN, start, groupsTotal, from: B.from, to: B.to, workers, candThinkMs, incThinkMs, parallelScale,
+    fs.writeFileSync(B.file, JSON.stringify({ oppStyle: OPP_STYLE, candGive: CAND_GIVE, candExtendMs: CAND_EXTEND_MS, collectMin: COLLECT_MIN, start, groupsTotal, from: B.from, to: B.to, workers, candThinkMs, incThinkMs, parallelScale,
       clock: 'thread-cpu-virtual-per-deal', queue: 'shared', wallSec: Math.round((realNow() - t0) / 1000), finishedAt: new Date().toISOString(), results }) + '\n');
     B.closed = true;
     console.log(JSON.stringify({ block: path.basename(B.file), matches: results.length }));

@@ -19,6 +19,7 @@ on:
       letp: {description: 'let style: share of cheap single leads let go (0..1)', default: '0.48'}
       raises: {description: 'core (as before) or site (raises as the site players and the advisor)', default: 'core'}
       raiseshift: {description: 'site raises: shift of the two raise thresholds', default: '0'}
+      extend: {description: 'candidate: extra ms for its play-out check when the decision is still open (0 = off)', default: '0'}
 permissions:
   contents: read
   actions: read
@@ -48,7 +49,7 @@ jobs:
         with: {node-version: '24.22.3'}
       - run: node check/fingerprint.cjs
       - name: play
-        env: {OPP_STYLE: '${{ inputs.style }}', CAND_GIVE: '${{ inputs.give }}', OPP_COLLECT_MIN: '${{ inputs.collect }}', OPP_LET_P: '${{ inputs.letp }}', RAISES: '${{ inputs.raises }}', RAISE_SHIFT: '${{ inputs.raiseshift }}', CAND_IN: '${{ inputs.cand }}', INC: '${{ inputs.inc }}', THINK: '${{ inputs.think }}', SCALE: '${{ inputs.scale }}', WORKERS: '${{ inputs.workers }}'}
+        env: {OPP_STYLE: '${{ inputs.style }}', CAND_GIVE: '${{ inputs.give }}', OPP_COLLECT_MIN: '${{ inputs.collect }}', OPP_LET_P: '${{ inputs.letp }}', RAISES: '${{ inputs.raises }}', RAISE_SHIFT: '${{ inputs.raiseshift }}', CAND_EXTEND_MS: '${{ inputs.extend }}', CAND_IN: '${{ inputs.cand }}', INC: '${{ inputs.inc }}', THINK: '${{ inputs.think }}', SCALE: '${{ inputs.scale }}', WORKERS: '${{ inputs.workers }}'}
         run: |
           CAND="${SIDE:-$CAND_IN}"; CAND_MODEL="${SIDE_MODEL:-$CAND/outputs/arena-qnet/qnet.folded.json}"
           # the same core on the two sides needs two copies: either side loads its own modules
