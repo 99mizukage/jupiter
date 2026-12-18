@@ -33,8 +33,9 @@ const path = require('node:path');
 
 const WARMUP_SEC = 60, CAL_WORLDS = 4;
 const OPP_STYLE = process.env.OPP_STYLE || 'net', CAND_GIVE = process.env.CAND_GIVE === '1', COLLECT_MIN = Number(process.env.OPP_COLLECT_MIN || 3);
-const GIVE_P = 0.38, GIVE_MAX_POINTS = 4, SUITS = ['S', 'H', 'D', 'C'], LET_P = 0.48, CHEAP = new Set(['6', '7', '8', '9', 'J', 'Q', 'K']);
-if (!['net', 'harbor', 'lead4', 'let'].includes(OPP_STYLE) || !(COLLECT_MIN >= 2 && COLLECT_MIN <= 4)) throw Error('OPP_STYLE net|harbor|lead4|let, OPP_COLLECT_MIN 2..4');
+// 18.12.2026: OPP_LET_P sets the let style's share (default 0.48, the value of step V and of every run before this date).
+const GIVE_P = 0.38, GIVE_MAX_POINTS = 4, SUITS = ['S', 'H', 'D', 'C'], LET_P = Number(process.env.OPP_LET_P || 0.48), CHEAP = new Set(['6', '7', '8', '9', 'J', 'Q', 'K']);
+if (!['net', 'harbor', 'lead4', 'let'].includes(OPP_STYLE) || !(COLLECT_MIN >= 2 && COLLECT_MIN <= 4) || !(LET_P >= 0 && LET_P <= 1)) throw Error('OPP_STYLE net|harbor|lead4|let, OPP_COLLECT_MIN 2..4, OPP_LET_P 0..1');
 // Virtual clock of this thread: site milliseconds = thread CPU milliseconds x R (see the header).
 const realNow = Date.now.bind(Date);
 const CHROME_WORKER_WPS = 339;
@@ -92,7 +93,13 @@ function playScenario(cand, inc, base, s, beforeDeal) {
   const { classifyHand } = require(path.join(base, 'outputs/trio-agent/combinations.cjs'));
   const { cover } = require(path.join(base, 'outputs/trio-agent/quintet.cjs'));
   const checks = [{}, {}];
-  const opp = { style: OPP_STYLE, decisions: 0, collect: 0, beating: 0, gives: 0, quintet: [0, 0], trio: [0, 0], lead4: [0, 0], forced4: 0, let: 0 }, giveRng = S.random(s.seed ^ 0x9e3779b9);
+  // 18.12.2026 records only (moves unchanged): take = the candidate's leads at stock >= 2, [count, taken by the opponent], by kind as in
+  // the journal (one non-trump 6..K, one non-trump 10/A, 2..4 cards of one suit); lead4s = the opponent's leads of 4+ cards at stock >= 2;
+  // raises / refused = per side (0 candidate, 1 opponent) offers made and offers refused.
+  const opp = { style: OPP_STYLE, letP: LET_P, decisions: 0, collect: 0, beating: 0, gives: 0, quintet: [0, 0], trio: [0, 0], lead4: [0, 0], forced4: 0, let: 0,
+    take: { cheap: [0, 0], high: [0, 0], multi: [0, 0] }, lead4s: 0, raises: [0, 0], refused: [0, 0] }, giveRng = S.random(s.seed ^ 0x9e3779b9);
+  const leadKind = (cards, trump) => cards.length === 1 ? (cards[0].endsWith(trump) ? null : CHEAP.has(cards[0].slice(0, -1)) ? 'cheap' : 'high')
+    : cards.length <= 4 && cards.every(c => c.slice(-1) === cards[0].slice(-1)) ? 'multi' : null;
   const ctl = player => player === s.seat ? cand : inc;
   let match = M.createMatch({ seed: s.seed, firstLeader: s.firstLeader, site: 'harbor', target: 11 });
   const rng = S.random(s.seed ^ (s.firstLeader + 71331));
@@ -101,6 +108,7 @@ function playScenario(cand, inc, base, s, beforeDeal) {
     beforeDeal();
     let state = S.createDeal(M.dealOptions(match));
     const held = [new Set(), new Set()];
+    let pend = null; // kind of the candidate's lead waiting for the opponent's answer
     const mark = st => { for (const p of [0, 1]) { const kind = classifyHand(st.hands[p], st.trump); if (kind) held[p === s.seat ? 0 : 1].add(kind); } };
     while (!['finished', 'unresolved'].includes(state.phase)) {
       const player = state.table ? 1 - state.table.player : state.leader, C = ctl(player), who = player === s.seat ? 0 : 1;
@@ -115,6 +123,7 @@ function playScenario(cand, inc, base, s, beforeDeal) {
         const refusal = verdict.action === 'refuse' || R.proveOfferLoss({ trump: state.trump }, { valid: true, stock: state.stock.length, hand: state.hands[reply].map(code => ({ code })),
           table: [], taken: [state.taken[reply], state.taken[player]], opponentCount: state.hands[player].length }, {});
         state = S.step(state, { type: refusal ? 'refuse' : 'accept', player: reply });
+        opp.raises[who]++; if (refusal) opp.refused[1 - who]++;
         ms[who].push(Math.round((Date.now() - t) / CLOCK_F));
         continue;
       }
@@ -148,6 +157,9 @@ function playScenario(cand, inc, base, s, beforeDeal) {
         opp.beating++;
         if (styled && OPP_STYLE !== 'let' && state.table.cards.length === 1 && S.sum([...state.table.cards, ...move.cards]) <= GIVE_MAX_POINTS && giveRng() < GIVE_P) { move = { ...move, type: 'give' }; opp.gives++; }
       }
+      if (who === 1 && pend && state.table) { opp.take[pend][0]++; opp.take[pend][1] += move.type === 'beat'; }
+      pend = who === 0 && move.type === 'lead' && state.stock.length >= 2 ? leadKind(move.cards, state.trump) : null;
+      if (who === 1 && move.type === 'lead' && move.cards.length >= 4 && state.stock.length >= 2) opp.lead4s++;
       if (trace.harbor) { const k = trace.harbor.which, c = checks[who][k] ||= { changed: 0, gives: 0 }; // per kind: count by status, then changes
         c[trace.harbor.status] = (c[trace.harbor.status] || 0) + 1; if (trace.harbor.changed) { c.changed++; if (move.type === 'give') c.gives++; } }
       // Site time: the virtual clock; the play-out check of a lead or plain answer runs on 4 workers on the site (either side),
