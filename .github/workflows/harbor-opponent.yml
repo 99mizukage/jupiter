@@ -20,6 +20,7 @@ on:
       raises: {description: 'core (as before) or site (raises as the site players and the advisor)', default: 'core'}
       raiseshift: {description: 'site raises: shift of the two raise thresholds', default: '0'}
       extend: {description: 'candidate: extra ms for its play-out check when the decision is still open (0 = off)', default: '0'}
+      candnet: {description: 'candidate: harbor network file that replaces its outputs/arena-qnet/harbor-net.json (empty = its own)', default: ''}
 permissions:
   contents: read
   actions: read
@@ -49,9 +50,12 @@ jobs:
         with: {node-version: '24.22.3'}
       - run: node check/fingerprint.cjs
       - name: play
-        env: {OPP_STYLE: '${{ inputs.style }}', CAND_GIVE: '${{ inputs.give }}', OPP_COLLECT_MIN: '${{ inputs.collect }}', OPP_LET_P: '${{ inputs.letp }}', RAISES: '${{ inputs.raises }}', RAISE_SHIFT: '${{ inputs.raiseshift }}', CAND_EXTEND_MS: '${{ inputs.extend }}', CAND_IN: '${{ inputs.cand }}', INC: '${{ inputs.inc }}', THINK: '${{ inputs.think }}', SCALE: '${{ inputs.scale }}', WORKERS: '${{ inputs.workers }}'}
+        env: {OPP_STYLE: '${{ inputs.style }}', CAND_GIVE: '${{ inputs.give }}', OPP_COLLECT_MIN: '${{ inputs.collect }}', OPP_LET_P: '${{ inputs.letp }}', RAISES: '${{ inputs.raises }}', RAISE_SHIFT: '${{ inputs.raiseshift }}', CAND_EXTEND_MS: '${{ inputs.extend }}', CAND_NET: '${{ inputs.candnet }}', CAND_IN: '${{ inputs.cand }}', INC: '${{ inputs.inc }}', THINK: '${{ inputs.think }}', SCALE: '${{ inputs.scale }}', WORKERS: '${{ inputs.workers }}'}
         run: |
-          CAND="${SIDE:-$CAND_IN}"; CAND_MODEL="${SIDE_MODEL:-$CAND/outputs/arena-qnet/qnet.folded.json}"
+          CAND="${SIDE:-$CAND_IN}"
+          if [ -n "$CAND_NET" ]; then cp -r "$CAND" "$RUNNER_TEMP/cand"; cp "$CAND_NET" "$RUNNER_TEMP/cand/outputs/arena-qnet/harbor-net.json"; CAND="$RUNNER_TEMP/cand"; fi
+          sha256sum "$CAND/outputs/arena-qnet/harbor-net.json" 2>/dev/null || echo "candidate has no harbor net"
+          CAND_MODEL="${SIDE_MODEL:-$CAND/outputs/arena-qnet/qnet.folded.json}"
           # the same core on the two sides needs two copies: either side loads its own modules
           if [ "$INC" = "$CAND" ]; then cp -r "$INC" "$RUNNER_TEMP/inc"; INC="$RUNNER_TEMP/inc"; fi
           node study/harbor-opponent.cjs "$CAND" "$INC" "$CAND_MODEL" "$INC/outputs/arena-qnet/qnet.folded.json" out \
